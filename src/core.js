@@ -6,6 +6,7 @@ import { advisorRecordConsumers } from './account-documents/oracle-advisor.js';
 import { diagnosisRecordConsumers } from './account-documents/oracle-diagnosis.js';
 import { correctionRecordConsumers } from './account-documents/oracle-correction.js';
 import { lorebookRecordConsumers } from './account-documents/oracle-lorebook.js';
+import { evolutionRecordConsumers } from './account-documents/oracle-evolution.js';
 import { attachAccountRecordRoutes } from './account-records/routes.js';
 import { attachAiConnectionRoutes } from './ai-connections/routes.js';
 import { createOutfitVideo } from './outfit-video/index.js';
@@ -98,6 +99,7 @@ export async function createCore({ policyOptions, registerModules, networkOption
             ...diagnosisRecordConsumers,
             ...correctionRecordConsumers,
             ...lorebookRecordConsumers,
+            ...evolutionRecordConsumers,
         ],
     });
     registry.register(records.definition);
