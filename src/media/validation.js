@@ -12,6 +12,8 @@ const SIGNATURES = [
     ['image/gif', 'gif', b => b.length >= 14 && ['GIF87a', 'GIF89a'].includes(b.toString('ascii', 0, 6))],
 ];
 
+export const MEDIA_IMAGE_MIME_TYPES = Object.freeze(SIGNATURES.map(([mime]) => mime));
+
 function hasApngChunk(bytes) {
     let offset = 8;
     let imageData = false;

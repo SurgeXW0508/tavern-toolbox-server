@@ -59,7 +59,7 @@ export class WorldbookFeatures {
         }
     }
     // Internal Source mutation; only the legacy and impact-verified command paths call this.
-    rebindSource(data, { singleColumnOnly = true } = {}) {
+    rebindSource(data, { singleColumnOnly = true, allowMerge = false } = {}) {
         const s = this.store;
         object(data, ['id', 'revision', 'locator'], ['id', 'revision', 'locator']);
         id(data.id);
@@ -69,8 +69,20 @@ export class WorldbookFeatures {
         if (current.revision !== integer(data.revision)) fail('WORLDBOOK_CONFLICT');
         if (singleColumnOnly && s.one('SELECT COUNT(DISTINCT column_id) n FROM materials WHERE source_id=?', current.id).n > 1)
             fail('WORLDBOOK_CONFLICT');
-        if (s.one('SELECT id FROM sources WHERE locator=? AND id<>?', data.locator, current.id))
-            fail('WORLDBOOK_SOURCE_COLLISION');
+        const target = s.one('SELECT * FROM sources WHERE locator=? AND id<>?', data.locator, current.id);
+        if (target) {
+            if (!allowMerge) fail('WORLDBOOK_SOURCE_COLLISION');
+            const affectedColumns = s.all('SELECT DISTINCT column_id FROM materials WHERE source_id=?', current.id);
+            // Invalidate only the migrating source's bindings; keep already verified target bindings untouched.
+            s.run(
+                "UPDATE wb_bindings SET lifecycle='detached',repair_pending=1,revision=revision+1 WHERE material_id IN(SELECT id FROM materials WHERE source_id=?)",
+                current.id,
+            );
+            s.run('UPDATE materials SET source_id=? WHERE source_id=?', target.id, current.id);
+            s.run('UPDATE sources SET revision=revision+1 WHERE id=?', target.id);
+            for (const row of affectedColumns) s.bump(row.column_id);
+            return { sourceId: target.id, mergedFromSourceId: current.id, sourcesChanged: true };
+        }
         s.run(
             'UPDATE sources SET locator=?,display_name=?,revision=revision+1 WHERE id=?',
             data.locator,
@@ -80,7 +92,7 @@ export class WorldbookFeatures {
         // The explicit continuity decision invalidates all old observations. A
         // successful target read, not this command, classifies each UID.
         s.run(
-            'UPDATE wb_bindings SET repair_pending=1,revision=revision+1 WHERE material_id IN(SELECT id FROM materials WHERE source_id=?)',
+            "UPDATE wb_bindings SET lifecycle='detached',repair_pending=1,revision=revision+1 WHERE material_id IN(SELECT id FROM materials WHERE source_id=?)",
             current.id,
         );
         return { sourceId: current.id, sourcesChanged: true };
@@ -113,8 +125,16 @@ export class WorldbookFeatures {
             // Resolve only after the durable receipt check: a response-lost retry
             // stays idempotent even when its transient runtime token has expired.
             const runtime = options.getRuntime?.(data.runtimeToken);
-            if (!runtime?.observed || runtime.unknownBooks.length) fail('WORLDBOOK_RUNTIME_UNAVAILABLE');
+            if (!runtime?.observed) fail('WORLDBOOK_RUNTIME_UNAVAILABLE');
             const scope = preset.column_id ? ' AND m.column_id=?' : '';
+            if (runtime.unknownBooks?.length) {
+                const unknownInScope = s.one(
+                    `SELECT 1 FROM materials m JOIN sources s ON s.id=m.source_id JOIN wb_bindings b ON b.material_id=m.id WHERE b.lifecycle='active' AND s.locator IN(SELECT value FROM json_each(?))${scope} LIMIT 1`,
+                    JSON.stringify(runtime.unknownBooks),
+                    ...(preset.column_id ? [preset.column_id] : []),
+                );
+                if (unknownInScope) fail('WORLDBOOK_RUNTIME_UNAVAILABLE');
+            }
             s.run('DELETE FROM wb_preset_members WHERE preset_id=?', preset.id);
             s.run(
                 `INSERT INTO wb_preset_members SELECT ?,m.id FROM materials m JOIN sources s ON s.id=m.source_id JOIN wb_bindings b ON b.material_id=m.id JOIN json_each(?) r ON json_extract(r.value,'$.locator')=s.locator AND json_extract(r.value,'$.uid')=m.entry_uid WHERE b.lifecycle='active' AND json_extract(r.value,'$.enabled')=1${scope}`,
@@ -265,18 +285,15 @@ export class WorldbookFeatures {
                     skipped++;
                     continue;
                 }
-                const title =
-                    observation.lifecycle === 'active'
-                        ? (observation.title ?? row.entry_title)
-                        : row.entry_title;
-                if (
-                    row.repair_pending ||
-                    row.lifecycle !== observation.lifecycle ||
-                    title !== row.entry_title
-                ) {
+                // A UID is scoped to its book. After a move it can belong to another entry.
+                const lifecycle = row.repair_pending && (!row.entry_title || observation.title !== row.entry_title)
+                    ? 'detached'
+                    : observation.lifecycle;
+                const title = lifecycle === 'active' ? (observation.title ?? row.entry_title) : row.entry_title;
+                if (row.repair_pending || row.lifecycle !== lifecycle || title !== row.entry_title) {
                     s.run(
                         'UPDATE wb_bindings SET lifecycle=?,repair_pending=0,revision=revision+1 WHERE material_id=?',
-                        observation.lifecycle,
+                        lifecycle,
                         row.id,
                     );
                     s.run('UPDATE materials SET entry_title=? WHERE id=?', title, row.id);

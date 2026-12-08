@@ -297,3 +297,72 @@ test('allowlist rejection of redirected host reports hostname only without redir
     });
     assert.equal(opens, 1);
 });
+
+test('image validation accepts padded JPEG/GIF/WebP and valid AVIF while rejecting truncated or non-AVIF payloads', async t => {
+    const paddedJpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x02, 0xff, 0xd9, 0x00, 0x00, 0x20]);
+    const truncatedJpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x02]);
+    const paddedGif = Buffer.concat([gif, Buffer.from([0x00, 0x00, 0x0a])]);
+    const polyglotGif = Buffer.concat([gif, Buffer.from('<script>')]);
+    const oddWebp = Buffer.alloc(22);
+    oddWebp.write('RIFF'); oddWebp.writeUInt32LE(13, 4); oddWebp.write('WEBP', 8); oddWebp.write('VP8 ', 12);
+    const junkWebp = Buffer.alloc(26);
+    junkWebp.write('RIFF'); junkWebp.writeUInt32LE(12, 4); junkWebp.write('WEBP', 8); junkWebp.write('VP8 ', 12);
+    const makeFtyp = (major, compat = []) => {
+        const size = 16 + compat.length * 4;
+        const buf = Buffer.alloc(size + 8);
+        buf.writeUInt32BE(size, 0); buf.write('ftyp', 4); buf.write(major, 8);
+        compat.forEach((brand, i) => buf.write(brand, 16 + i * 4));
+        return buf;
+    };
+    const avifMajor = makeFtyp('avif');
+    const avisMajor = makeFtyp('avis');
+    const avifCompat = makeFtyp('mif1', ['mif1', 'miaf', 'avif']);
+    const mp4Ftyp = makeFtyp('isom', ['iso2', 'mp41']);
+    const heicFtyp = makeFtyp('heic', ['mif1']);
+    const badSizeAvif = Buffer.from(avifMajor); badSizeAvif.writeUInt32BE(avifMajor.length + 12, 0);
+
+    for (const [declared, body, expectedMime] of [
+        ['image/jpeg', paddedJpeg, 'image/jpeg'],
+        ['image/gif', paddedGif, 'image/gif'],
+        ['image/webp', oddWebp, 'image/webp'],
+        ['image/avif', avifMajor, 'image/avif'],
+        ['image/avif', avisMajor, 'image/avif'],
+        ['image/avif', avifCompat, 'image/avif'],
+        ['application/octet-stream', avifCompat, 'image/avif'],
+    ]) {
+        const network = createNetwork(config(), { resolver, open: async () => fakeResponse(200, { 'content-type': declared }, body) });
+        assert.equal((await network.fetchImage('https://example.test/img', 'alice')).mime, expectedMime);
+    }
+
+    for (const [declared, body] of [
+        ['image/jpeg', truncatedJpeg],
+        ['image/gif', polyglotGif],
+        ['image/webp', junkWebp],
+        ['image/avif', mp4Ftyp],
+        ['image/avif', heicFtyp],
+        ['image/avif', badSizeAvif],
+    ]) {
+        const network = createNetwork(config(), { resolver, open: async () => fakeResponse(200, { 'content-type': declared }, body) });
+        await assert.rejects(network.fetchImage('https://example.test/bad', 'alice'), { code: 'VALIDATION_FAILED' });
+    }
+
+    const network = createNetwork(config(), { resolver });
+    const cap = network.definition.capabilities[0];
+    assert.ok(cap.constraints.mimeTypes.includes('image/avif'));
+    assert.equal(cap.limits.perUserConcurrency, 6);
+    assert.equal(cap.limits.globalConcurrency, 12);
+    assert.equal(cap.limits.requestsPerMinute, 180);
+
+    let receivedAccept = null;
+    const origin = http.createServer((req, response) => {
+        receivedAccept = req.headers.accept;
+        response.writeHead(200, { 'content-type': 'image/avif' });
+        response.end(avifMajor);
+    });
+    const port = await listen(origin); t.after(() => close(origin));
+    const httpPolicy = config({ allowHttp: true }).policy.network;
+    const approved = await approveDestination('http://example.test/photo.avif', httpPolicy, null, resolver);
+    const conn = await openApproved({ ...approved, addresses: [v4(127, 0, 0, 1)], port }, httpPolicy, new AbortController().signal);
+    conn.close();
+    assert.match(receivedAccept || '', /\bimage\/avif\b/);
+});

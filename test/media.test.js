@@ -286,3 +286,43 @@ test('SQL browse projects only returned metadata and preserves complete counts, 
     await store.delete(ids[1]); assert.equal((await store.browse({offset:0,limit:24})).total,999);
     assert.equal((await store.browse({offset:2000,limit:24})).items.length,0);
 });
+
+test('remote preview accepts AVIF and remote import negotiates an ingestible format for the same URL',async t=>{
+  const http = await import('node:http');
+  const { once } = await import('node:events');
+  const { createNetwork } = await import('../src/network/index.js');
+  const avif = await fixture('avif', '#ff9900');
+  const jpeg = await fixture('jpeg', '#ff9900');
+  const accepted = [];
+  const proxy = http.createServer((req, res) => {
+      accepted.push(req.headers.accept);
+      const useAvif = req.headers.accept.includes('image/avif');
+      res.setHeader('Content-Type', useAvif ? 'image/avif' : 'image/jpeg');
+      res.end(useAvif ? avif : jpeg);
+  });
+  proxy.listen(0, '127.0.0.1');
+  await once(proxy, 'listening');
+  t.after(() => new Promise(resolve => proxy.close(resolve)));
+  const config = { policy: validatePolicy({
+      schemaVersion: 1,
+      core: { allowedOrigins: ['https://tavern.example'] },
+      network: {
+          enabled: true, transport: 'http-proxy', proxyUrl: 'http://127.0.0.1:' + proxy.address().port,
+          allowHttp: true, destinationPolicy: 'allowlist-only', allowlist: ['img.example.com'],
+      },
+  }) };
+  const resolver = { resolve4: async () => ['93.184.216.34'], resolve6: async () => [] };
+  const context = { userRoot: await temp(t), contextId: 'negotiation' };
+  const network = createNetwork(config, { resolver });
+  const media = createMedia(config, network);
+  await media.definition.initialize();
+  t.after(() => media.definition.shutdown());
+
+  const src = 'http://img.example.com/banner.jpg';
+  assert.equal((await network.fetchImage(src, context.contextId)).mime, 'image/avif');
+  const imported = await media.remoteImport(context, src);
+  assert.equal(imported.mime, 'image/jpeg');
+  assert.deepEqual((await media.read(context, imported.mediaRef.assetId)).bytes, jpeg);
+  assert.match(accepted[0], /image\/avif/);
+  assert.doesNotMatch(accepted[1], /image\/avif/);
+});

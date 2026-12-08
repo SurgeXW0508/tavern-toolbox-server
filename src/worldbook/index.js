@@ -53,7 +53,12 @@ export function createWorldbook(config, { now = () => Date.now(), media, video, 
             value.userRoot !== context.userRoot
         )
             fail('WORLDBOOK_RUNTIME_EXPIRED');
-        return { bindings: value.bindings, observed: value.observed, unknownBooks: value.unknownBooks || [] };
+        return {
+            bindings: value.bindings,
+            observed: value.observed,
+            unknownBooks: value.unknownBooks || [],
+            missingBooks: value.missingBooks || [],
+        };
     }
     const api = {
         definition: {
@@ -94,6 +99,8 @@ export function createWorldbook(config, { now = () => Date.now(), media, video, 
                         featureVersion: 2,
                         candidateScopes: ['global', 'column', 'filtered', 'folder'],
                         reconcileVersion: 1,
+                        runtimeMissingBooks: true,
+                        globalSourceMigrate: true,
                         scope: 'st-user',
                         storage: 'sqlite',
                         identity: 'independent-material-and-source',
@@ -161,7 +168,7 @@ export function createWorldbook(config, { now = () => Date.now(), media, video, 
             expire();
             object(
                 value,
-                ['token', 'offset', 'bindings', 'complete', 'mode', 'unknownBooks'],
+                ['token', 'offset', 'bindings', 'complete', 'mode', 'unknownBooks', 'missingBooks'],
                 ['offset', 'bindings', 'complete'],
             );
             if (value.mode !== undefined && value.mode !== 'observed') fail('WORLDBOOK_VALIDATION');
@@ -175,8 +182,19 @@ export function createWorldbook(config, { now = () => Date.now(), media, video, 
                     value.unknownBooks.length > LIMITS.maxSources)
             )
                 fail('WORLDBOOK_VALIDATION');
+            if (
+                value.missingBooks !== undefined &&
+                (!observed ||
+                    value.offset !== 0 ||
+                    !Array.isArray(value.missingBooks) ||
+                    value.missingBooks.length > LIMITS.maxSources)
+            )
+                fail('WORLDBOOK_VALIDATION');
             const unknownBooks = [
                 ...new Set((value.unknownBooks || []).map((name) => text(name, 240, true))),
+            ];
+            const missingBooks = [
+                ...new Set((value.missingBooks || []).map((name) => text(name, 240, true))),
             ];
             integer(value.offset, 0, maxBindings);
             if (
@@ -208,7 +226,9 @@ export function createWorldbook(config, { now = () => Date.now(), media, video, 
                 if (
                     entry.observed !== observed ||
                     (value.unknownBooks &&
-                        JSON.stringify(unknownBooks) !== JSON.stringify(entry.unknownBooks))
+                        JSON.stringify(unknownBooks) !== JSON.stringify(entry.unknownBooks)) ||
+                    (value.missingBooks &&
+                        JSON.stringify(missingBooks) !== JSON.stringify(entry.missingBooks))
                 )
                     fail('WORLDBOOK_VALIDATION');
             } else {
@@ -223,6 +243,7 @@ export function createWorldbook(config, { now = () => Date.now(), media, video, 
                     bindings: [],
                     observed,
                     unknownBooks,
+                    missingBooks,
                     locatorStrings: new Map(),
                     expiresAt: now() + LIMITS.runtimeTtlMs,
                     complete: false,

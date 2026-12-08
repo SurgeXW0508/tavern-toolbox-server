@@ -2,14 +2,37 @@ import { approveDestination, NetworkFailure } from './destination.js';
 import { openApproved } from './transport.js';
 import { NETWORK_DEFAULTS } from '../config.js';
 
-const MIME = Object.freeze(['image/jpeg', 'image/png', 'image/webp', 'image/gif']);
+const MIME = Object.freeze(['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/avif']);
+const JPEG_EOI = Buffer.from([0xff, 0xd9]);
 const fail = code => { throw new NetworkFailure(code); };
+function isAvif(b) {
+    if (b.length < 16 || b.toString('ascii', 4, 8) !== 'ftyp') return false;
+    const boxSize = b.readUInt32BE(0);
+    if (boxSize < 16 || boxSize > b.length || boxSize % 4 !== 0) return false;
+    const major = b.toString('ascii', 8, 12);
+    if (major === 'avif' || major === 'avis') return true;
+    for (let offset = 16; offset + 4 <= boxSize; offset += 4) {
+        const brand = b.toString('ascii', offset, offset + 4);
+        if (brand === 'avif' || brand === 'avis') return true;
+    }
+    return false;
+}
 const signatures = [
-    ['image/jpeg', b => b.length > 4 && b[0] === 0xff && b[1] === 0xd8 && b.at(-2) === 0xff && b.at(-1) === 0xd9],
+    ['image/jpeg', b => b.length > 4 && b[0] === 0xff && b[1] === 0xd8 && b.lastIndexOf(JPEG_EOI) >= 2],
     ['image/png', b => b.length > 24 && b.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex')) && b.toString('ascii', 12, 16) === 'IHDR'],
-    ['image/webp', b => b.length > 16 && b.toString('ascii', 0, 4) === 'RIFF' && b.toString('ascii', 8, 12) === 'WEBP'
-        && b.readUInt32LE(4) + 8 === b.length && ['VP8 ', 'VP8L', 'VP8X'].includes(b.toString('ascii', 12, 16))],
-    ['image/gif', b => b.length > 14 && ['GIF87a', 'GIF89a'].includes(b.toString('ascii', 0, 6)) && b.at(-1) === 0x3b],
+    ['image/webp', b => {
+        if (b.length <= 16 || b.toString('ascii', 0, 4) !== 'RIFF' || b.toString('ascii', 8, 12) !== 'WEBP'
+            || !['VP8 ', 'VP8L', 'VP8X'].includes(b.toString('ascii', 12, 16))) return false;
+        const end = b.readUInt32LE(4) + 8;
+        return end <= b.length && end + 1 >= b.length;
+    }],
+    ['image/gif', b => {
+        if (b.length <= 14 || !['GIF87a', 'GIF89a'].includes(b.toString('ascii', 0, 6))) return false;
+        let end = b.length - 1;
+        while (end > 6 && (b[end] === 0x00 || b[end] === 0x20 || b[end] === 0x09 || b[end] === 0x0a || b[end] === 0x0d)) end--;
+        return b[end] === 0x3b;
+    }],
+    ['image/avif', isAvif],
 ];
 
 function mediaType(body, declared) {
@@ -33,11 +56,11 @@ export function createNetwork(config, { resolver, open = openApproved, clock = (
     const definition = { id: 'network', version: '0.1.0', dependsOn: ['core'],
         capabilities: [{ id: 'network.remoteFetch', contract: { major: 1, minMinor: 0, maxMinor: 0 },
             operations: [{ id: 'fetch', available: state === 'ready' }],
-            limits: { maxBytes: policy.maxBytes || NETWORK_DEFAULTS.maxBytes, maxRedirects: policy.maxRedirects || 3,
-                connectTimeoutMs: policy.connectTimeoutMs || 5000, firstByteTimeoutMs: policy.firstByteTimeoutMs || 10000,
-                idleTimeoutMs: policy.idleTimeoutMs || 10000, totalTimeoutMs: policy.totalTimeoutMs || 30000,
-                perUserConcurrency: policy.perUserConcurrency || 2, globalConcurrency: policy.globalConcurrency || 4,
-                requestsPerMinute: policy.requestsPerMinute || 30 },
+            limits: { maxBytes: policy.maxBytes || NETWORK_DEFAULTS.maxBytes, maxRedirects: policy.maxRedirects || NETWORK_DEFAULTS.maxRedirects,
+                connectTimeoutMs: policy.connectTimeoutMs || NETWORK_DEFAULTS.connectTimeoutMs, firstByteTimeoutMs: policy.firstByteTimeoutMs || NETWORK_DEFAULTS.firstByteTimeoutMs,
+                idleTimeoutMs: policy.idleTimeoutMs || NETWORK_DEFAULTS.idleTimeoutMs, totalTimeoutMs: policy.totalTimeoutMs || NETWORK_DEFAULTS.totalTimeoutMs,
+                perUserConcurrency: policy.perUserConcurrency || NETWORK_DEFAULTS.perUserConcurrency, globalConcurrency: policy.globalConcurrency || NETWORK_DEFAULTS.globalConcurrency,
+                requestsPerMinute: policy.requestsPerMinute || NETWORK_DEFAULTS.requestsPerMinute },
             constraints: { profiles: ['image'], mimeTypes: MIME, https: true, http: Boolean(policy.allowHttp),
                 ports: policy.allowHttp ? [80, 443] : [443], destinationPolicy: policy.destinationPolicy || 'allowlist-only',
                 allowlistEntryCount: policy.allowlist?.length || 0, transport: policy.transport || 'none' } }],
@@ -47,7 +70,7 @@ export function createNetwork(config, { resolver, open = openApproved, clock = (
         shutdown: () => { for (const controller of active) controller.abort(); },
     };
 
-    async function fetchImage(url, contextId, clientSignal) {
+    async function fetchImage(url, contextId, clientSignal, acceptedTypes = MIME) {
         if (state !== 'ready') fail('CAPABILITY_UNAVAILABLE');
         // Each request uses one policy snapshot, including all redirect hops.
         const policy = config.policy.network;
@@ -85,7 +108,9 @@ export function createNetwork(config, { resolver, open = openApproved, clock = (
                 visited.add(target.url.href);
                 let connection;
                 try {
-                    connection = await open(target, policy, controller.signal);
+                    connection = acceptedTypes === MIME
+                        ? await open(target, policy, controller.signal)
+                        : await open(target, policy, controller.signal, undefined, { accept: acceptedTypes.join(',') });
                     transportFailed = false;
                 } catch (error) {
                     if (controller.signal.aborted || error?.message === 'REMOTE_TIMEOUT') fail('REMOTE_TIMEOUT');
@@ -126,7 +151,9 @@ export function createNetwork(config, { resolver, open = openApproved, clock = (
                     } finally { clearTimeout(idle); }
                     const body = Buffer.concat(chunks, bytes);
                     if (!body.length) fail('VALIDATION_FAILED');
-                    return { body, mime: mediaType(body, response.headers['content-type']), redirects };
+                    const mime = mediaType(body, response.headers['content-type']);
+                    if (!acceptedTypes.includes(mime)) fail('UNSUPPORTED_MEDIA_TYPE');
+                    return { body, mime, redirects };
                 } finally { close(); }
             }
         } finally {

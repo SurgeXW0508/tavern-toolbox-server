@@ -14,19 +14,28 @@ function digest(s, sql, args = []) {
 export function folderToken(s, columnId) {
     return digest(s, 'SELECT id,parent_id,name,position FROM folders WHERE column_id=? ORDER BY id', [columnId]);
 }
-function impact(s, sourceId, columnId) {
-    s.column(id(columnId)); id(sourceId);
-    if (!s.one('SELECT 1 FROM materials WHERE column_id=? AND source_id=?', columnId, sourceId)) fail('WORLDBOOK_NOT_FOUND');
+function impact(s, sourceId, columnId = null) {
+    id(sourceId);
+    if (columnId !== null && columnId !== undefined) {
+        s.column(id(columnId));
+        if (!s.one('SELECT 1 FROM materials WHERE column_id=? AND source_id=?', columnId, sourceId)) fail('WORLDBOOK_NOT_FOUND');
+    } else if (!s.one('SELECT 1 FROM materials WHERE source_id=?', sourceId)) {
+        fail('WORLDBOOK_NOT_FOUND');
+    }
     const source = s.one('SELECT id,locator,revision FROM sources WHERE id=?', sourceId);
+    if (!source) fail('WORLDBOOK_NOT_FOUND');
     const columns = s.all('SELECT c.id,c.title,COUNT(*) count FROM materials m JOIN columns c ON c.id=m.column_id WHERE m.source_id=? GROUP BY c.id ORDER BY c.id', sourceId);
     const token = digest(s, 'SELECT m.id,m.column_id,m.entry_uid,b.revision FROM materials m JOIN wb_bindings b ON b.material_id=m.id WHERE m.source_id=? ORDER BY m.id', [sourceId]);
     return { source, columns, total: columns.reduce((n, row) => n + row.count, 0), impactToken: token };
 }
 export function readReconcile(s, input) {
     const { kind, columnId } = input;
-    object(input, ['kind', 'columnId', ...(kind === 'source-impact' ? ['sourceId'] : ['after']), ...(kind === 'import-context' ? ['locator'] : [])], ['kind', 'columnId']);
+    if (kind === 'source-impact') {
+        object(input, ['kind', 'columnId', 'sourceId'], ['kind', 'sourceId']);
+        return impact(s, input.sourceId, columnId ?? null);
+    }
+    object(input, ['kind', 'columnId', 'after', ...(kind === 'import-context' ? ['locator'] : [])], ['kind', 'columnId']);
     const column = s.columnView(s.column(id(columnId)));
-    if (kind === 'source-impact') return impact(s, input.sourceId, columnId);
     if (input.after) id(input.after);
     if (kind === 'column-sources') {
         const rows = s.all('SELECT s.id,s.locator,s.revision,COUNT(*) count FROM sources s JOIN materials m ON m.source_id=s.id WHERE m.column_id=? AND s.id>? GROUP BY s.id ORDER BY s.id LIMIT 51', columnId, input.after || '');
@@ -39,10 +48,13 @@ export function readReconcile(s, input) {
 }
 export function mutateReconcile(s, action, data) {
     if (action === 'source-migrate') {
-        object(data, ['columnId', 'id', 'revision', 'locator', 'impactToken'], ['columnId', 'id', 'revision', 'locator', 'impactToken']);
-        const current = impact(s, data.id, data.columnId);
+        object(data, ['columnId', 'id', 'revision', 'locator', 'impactToken'], ['id', 'revision', 'locator', 'impactToken']);
+        const current = impact(s, data.id, data.columnId ?? null);
         if (current.impactToken !== data.impactToken) fail('WORLDBOOK_CONFLICT');
-        return s.features.rebindSource({ id: data.id, revision: data.revision, locator: data.locator }, { singleColumnOnly: false });
+        return s.features.rebindSource(
+            { id: data.id, revision: data.revision, locator: data.locator },
+            { singleColumnOnly: false, allowMerge: true },
+        );
     }
     object(data, ['columnId', 'structureRevision', 'folderToken', 'destination', 'locator', 'entries', 'expectedSource'], ['columnId', 'structureRevision', 'folderToken', 'destination', 'locator', 'entries']);
     const column = s.column(id(data.columnId)); integer(data.structureRevision);

@@ -1,6 +1,6 @@
 # Tavern Toolbox Server
 
-Current formal baseline is **Server v0.16.0 / Frontend v0.62.0 / Protocol 1.0**.
+Current formal baseline is **Server v0.17.0 / Frontend v0.63.0 / Protocol 1.0**.
 
 Architecture, scalability constraints and development rules: [Engineering](docs/ENGINEERING.md). Public wire contracts: [Protocol](protocol/README.md). Domain & security guides: [Business](docs/BUSINESS-COLLECTION.md), [Media & Governance](docs/MEDIA-FOUNDATION.md), [Worldbook](docs/WORLDBOOK.md), [Video](docs/VIDEO.md), [Privacy & Security](docs/PRIVACY-AND-SECURITY.md).
 
@@ -8,20 +8,22 @@ All durable per-ST-user data lives under `<ST user root>/tavern-toolbox-server/`
 
 ## Release notes
 
-Server **v0.16.0**, paired with Frontend **v0.62.0** — Preset Workbench Account Consumers. Protocol **1.0** is unchanged.
+Server **v0.17.0**, paired with Frontend **v0.63.0** — Worldbook Runtime & Migration Hardening and Single-User Remote Image Routing Upgrades. Protocol **1.0** and all SQLite schemas are unchanged.
 
-- **Preset Workbench Account Documents (`schemaVersion: 1`)**:
-  - `preset-workspace` (`maxBytes: 1 MiB`): validates `workspaceVersion: 1`, favorite categories (`≤200`), favorite summaries (`≤2000`), switch-plan groups (`≤200`), switch-plan summaries (`≤1000`), workflow setups (`≤1000`), and character bindings (`≤1000`) with strict `setupId` referential integrity and named-preset target guards (rejecting `in_use`).
-  - `preset-identity` (`maxBytes: 2 MiB`): validates `identityVersion: 1`, preset identity tokens (`≤1000`), cross-preset prompt pair links (`≤25000`), optional `references`, `organization` (`presetGroups ≤200`, `presetAssignments`, `presetMeta`, `promptGroups ≤200/preset`, `promptAssignments`), `authorDefaults` (`≤2000/preset`), and `customPrompts` (`≤2000/preset`, `origin: 'stitch' | 'custom'`).
-- **Preset Workbench Account Records (`schemaVersion: 1`, deletable with versioned tombstones)**:
-  - `preset-favorites` (`maxBytes: 512 KiB`, `maxRecords: 2000`, `maxStorageBytes: 64 MiB`): validates full favorite prompt bodies with `sourceSnapshot.sameAsPrompt` deduplication, variable provenance (`≤200`), and recursive safe-JSON guards (`depth ≤8`, `keys ≤64`, rejecting `__proto__`/`prototype`/`constructor`).
-  - `preset-switch-plans` (`maxBytes: 512 KiB`, `maxRecords: 1000`, `maxStorageBytes: 64 MiB`): validates `baseline` (`≤2000` prompt descriptors, `tokens ≤48`), strict 1:1 `states` keys, and optional `defaultStates`.
-- **Upgrade & backup order**: stop SillyTavern and take a consistent backup of `<ST user root>/tavern-toolbox-server/` before upgrading **Server v0.16.0 first, then Frontend v0.62.0**, and refreshing all open clients. All existing SQLite store schemas (`account-documents-v1` schema 1, `account-records-v1` schema 2) and Protocol 1.0 remain unchanged; never delete `account-documents-v1` or `account-records-v1` when rolling back code.
-- **Verification scope**: covered by Server unit/SQLite/HTTP suites (`test/preset-workbench.test.js` and account-document/record regressions), paired Frontend HTTP/SQLite integration (`tests/preset-provider-http.paired.js`), all-ref privacy audit, syntax check and Ubuntu Candidate CI. Real-device NAS/multi-device smoke items are tracked honestly in Frontend `HANDOFF.md` / `TESTING.md`.
+- **Worldbook Runtime, Merge Migration & Continuity Verification (`worldbook.core`)**:
+  - Advertises `runtimeMissingBooks` and `globalSourceMigrate`; accepts `missingBooks` on `POST /v1/worldbook/runtime` so unmounted/missing ST worldbooks are separated from read failures without falsely detaching materials or blocking healthy books in `enablePlan`.
+  - Scopes `unknownBooks` checks in candidate sessions and `preset-capture` to the targeted columns/books so one unreadable book does not fail unrelated healthy columns.
+  - Supports global `source-migrate` merging into an already-tracked target source without collision while preserving legacy `source-rebind` collision guards; transitions migrated/rebound bindings to `detached` with `repair_pending = 1` and requires matching `entry_title` on `bindingObserve` before auto-revival to guard against reused UIDs.
+- **Single-User Remote Image Quotas, Padded Bitmaps & AVIF Preview / Import Negotiation (`network.remoteFetch` / `media.assets` / `localization.characters`)**:
+  - Raises default single-user `network.remoteFetch` limits to `perUserConcurrency: 6` (ceiling `16`), `globalConcurrency: 12` (ceiling `32`), and `requestsPerMinute: 180` (ceiling `600`).
+  - Tolerates trailing padding bytes on JPEG (`0xFFD9` EOI), PNG (`IHDR`), WebP (odd-byte RIFF chunk), and GIF (trailing whitespace/null padding before `0x3B`), and accepts `image/avif` (`ftyp` brand `avif`/`avis`) for remote preview (`POST /v1/network/fetch`).
+  - Separates preview from media ingestion: `media.remoteImport` (used by Media Center remote import and `localization.characters`) negotiates ingestible `image/jpeg`, `image/png`, `image/webp`, and `image/gif` via `Accept` and fails closed with `415 UNSUPPORTED_MEDIA_TYPE` if upstream still serves raw AVIF.
+- **Upgrade & backup order**: stop SillyTavern and take a consistent backup of `<ST user root>/tavern-toolbox-server/` before upgrading **Server v0.17.0 first, then Frontend v0.63.0**, and refreshing all open clients. All existing SQLite store schemas (`worldbook-v1` schema 4, `account-documents-v1` schema 1, `account-records-v1` schema 2) and Protocol 1.0 remain unchanged; never delete `account-documents-v1`, `account-records-v1`, or `worldbook-v1` when rolling back code.
+- **Verification scope**: covered by Server unit/SQLite/HTTP suites (`test/config.test.js`, `test/network.test.js`, `test/media.test.js`, `test/worldbook-features.test.js`, `test/worldbook-http.test.js`, `test/worldbook-reconcile.test.js`), paired Frontend HTTP/SQLite integration (`tests/worldbook-controller-http.paired.js`, `tests/remote-image-http.paired.js`), all-ref privacy audit, syntax check and Ubuntu CI. Real-device NAS/host smoke items are tracked honestly in Frontend `HANDOFF.md` / `TESTING.md`.
 
-## Previous release v0.15.0 — Oracle Evolution Account Consumers
+## Previous release v0.16.0 — Preset Workbench Account Consumers
 
-Server **v0.15.0**, paired with Frontend **v0.59.0–v0.61.0** — registered `oracle-evolution-settings` (`account.documents`, schema 1, `2 MiB`) and 3 deletable chat record consumers (`oracle-evolution-thread-index`, `oracle-evolution-threads`, `oracle-evolution-workspace`) with Protocol 1.0 and existing SQLite store schemas unchanged. Historical release notes for earlier releases (`v0.2.0`–`v0.14.0`) remain preserved in Git tags and GitHub Releases.
+Server **v0.16.0**, paired with Frontend **v0.62.0** — registered Preset Workbench Account Documents (`preset-workspace`, `preset-identity`) and deletable Account Records (`preset-favorites`, `preset-switch-plans`) with strict referential integrity, `sameAsPrompt` deduplication, recursive safe-JSON guards, and Protocol 1.0 unchanged. Historical release notes for earlier releases (`v0.2.0`–`v0.15.0`) remain preserved in Git tags and GitHub Releases.
 
 ## Capabilities & storage overview
 

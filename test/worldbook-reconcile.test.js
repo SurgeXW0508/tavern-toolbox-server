@@ -94,3 +94,125 @@ test('a fully concurrent-existing batch creates no empty folder; a later batch c
     assert.equal(e.s.one('SELECT COUNT(*) n FROM materials WHERE parent_id=?', second.parentId).n, 50);
     assert.equal(e.s.one('SELECT COUNT(*) n FROM materials WHERE parent_id IS NULL').n, 100);
 });
+
+test('global source-migrate merges into an existing target source without collision, marks only migrated bindings repair_pending, and preserves legacy source-rebind collision guard', async t => {
+    const e = await fixture(t), other = e.s.summary(1).columns[1].id;
+    e.send('column-import', { ...e.batch(entries(3)), locator: 'b' });
+    const otherCtx = e.read({ kind: 'import-context', columnId: other });
+    e.send('column-import', { ...e.batch([{ uid: 10, title: 'Entry 10' }]), columnId: other, locator: 'b', structureRevision: otherCtx.column.structureRevision, folderToken: otherCtx.folderToken });
+
+    // User manually rebinds 1 item to '【b】' first -> creates target source row
+    const firstMat = e.s.all("SELECT m.id,b.revision FROM materials m JOIN sources s ON s.id=m.source_id JOIN wb_bindings b ON b.material_id=m.id WHERE s.locator='b' AND m.column_id=? ORDER BY m.entry_uid", e.columnId)[0];
+    e.send('binding-rebind', { id: firstMat.id, bindingRevision: firstMat.revision, source: { locator: '【b】', uid: 0, title: 'Entry 0' } });
+
+    const oldSource = e.s.one("SELECT * FROM sources WHERE locator='b'");
+    const targetSource = e.s.one("SELECT * FROM sources WHERE locator='【b】'");
+    const targetBindingBefore = e.s.one('SELECT lifecycle,repair_pending,revision FROM wb_bindings WHERE material_id=?', firstMat.id);
+    const col1TreeBefore = e.s.column(e.columnId).tree_revision;
+    const col2TreeBefore = e.s.column(other).tree_revision;
+
+    // Global source-impact without columnId works across all referencing columns
+    const globalImpact = e.read({ kind: 'source-impact', sourceId: oldSource.id });
+    assert.equal(globalImpact.columns.length, 2);
+    assert.equal(globalImpact.total, 3);
+
+    // Global source-migrate without columnId safely merges 'b' -> '【b】'
+    const migrated = e.send('source-migrate', {
+        id: oldSource.id,
+        revision: globalImpact.source.revision,
+        locator: '【b】',
+        impactToken: globalImpact.impactToken,
+    });
+    assert.equal(migrated.sourceId, targetSource.id);
+    assert.equal(migrated.mergedFromSourceId, oldSource.id);
+    assert.equal(migrated.sourcesChanged, true);
+    assert.deepEqual(migrated.sourceIdsRemoved, [oldSource.id]);
+    assert.equal(e.s.one('SELECT * FROM sources WHERE id=?', oldSource.id), undefined);
+    assert.equal(e.s.one('SELECT revision FROM sources WHERE id=?', targetSource.id).revision, targetSource.revision + 1);
+    assert.equal(e.s.column(e.columnId).tree_revision, col1TreeBefore + 1);
+    assert.equal(e.s.column(other).tree_revision, col2TreeBefore + 1);
+
+    // Already-rebound target binding was untouched; migrated 3 items have repair_pending = 1
+    assert.deepEqual(e.s.one('SELECT lifecycle,repair_pending,revision FROM wb_bindings WHERE material_id=?', firstMat.id), targetBindingBefore);
+    assert.equal(e.s.one('SELECT COUNT(*) n FROM wb_bindings WHERE repair_pending=1').n, 3);
+    assert.equal(e.s.one('SELECT COUNT(*) n FROM materials WHERE source_id=?', targetSource.id).n, 4);
+
+    const pending = e.s.one(
+        'SELECT m.id,m.entry_uid,b.lifecycle,b.revision FROM materials m JOIN wb_bindings b ON b.material_id=m.id WHERE m.source_id=? AND b.repair_pending=1',
+        targetSource.id,
+    );
+    assert.equal(pending.lifecycle, 'detached');
+    e.send('binding-observe', { observations: [{
+        id: pending.id, sourceId: targetSource.id, locator: '【b】', uid: pending.entry_uid,
+        bindingRevision: pending.revision, lifecycle: 'active', title: 'A different entry',
+    }] });
+    const guarded = e.s.one('SELECT m.entry_title,b.lifecycle,b.repair_pending FROM materials m JOIN wb_bindings b ON b.material_id=m.id WHERE m.id=?', pending.id);
+    assert.equal(guarded.lifecycle, 'detached');
+    assert.equal(guarded.repair_pending, 0);
+    assert.equal(guarded.entry_title, 'Entry ' + pending.entry_uid);
+
+
+    // Legacy source-rebind still enforces WORLDBOOK_SOURCE_COLLISION on single-column source
+    e.send('column-import', { ...e.batch([{ uid: 99, title: 'Solo' }]), locator: 'solo' });
+    const solo = e.s.one("SELECT * FROM sources WHERE locator='solo'");
+    assert.throws(() => e.send('source-rebind', { id: solo.id, revision: solo.revision, locator: '【b】' }), { code: 'WORLDBOOK_SOURCE_COLLISION' });
+});
+
+test('enablePlan skips missingBooks cleanly while unknownBooks/unreconciled still fail; candidate sessions and preset-capture isolate unknownBooks by scope', async t => {
+    const { WorldbookCandidateSessions } = await import('../src/worldbook/candidate-sessions.js');
+    const e = await fixture(t), colA = e.columnId, colB = e.s.summary(1).columns[1].id;
+    e.send('column-import', { ...e.batch([{ uid: 1, title: 'A1' }, { uid: 2, title: 'A2' }]), locator: 'BookA' });
+    e.send('column-import', { ...e.batch([{ uid: 10, title: 'M1' }]), locator: 'BookMissing' });
+    const ctxB = e.read({ kind: 'import-context', columnId: colB });
+    e.send('column-import', { ...e.batch([{ uid: 20, title: 'B1' }]), columnId: colB, locator: 'BookBroken', structureRevision: ctxB.column.structureRevision, folderToken: ctxB.folderToken });
+
+    const matA1 = e.s.one("SELECT id FROM materials WHERE column_id=? AND entry_uid=1", colA);
+    const matM1 = e.s.one("SELECT id FROM materials WHERE column_id=? AND entry_uid=10", colA);
+    const presetA = e.send('preset-create', { name: '栏目A方案', columnId: colA, memberIds: [matA1.id, matM1.id] });
+
+    // enablePlan with BookMissing in missingBooks skips M1 and keeps BookA entries executable
+    const runtimeWithMissing = {
+        observed: true,
+        bindings: [
+            { locator: 'BookA', uid: 1, enabled: false },
+            { locator: 'BookA', uid: 2, enabled: true },
+        ],
+        unknownBooks: ['BookBroken'],
+        missingBooks: ['BookMissing'],
+    };
+    const plan = e.s.features.read({ kind: 'plan', presetId: presetA.presetId, revision: 1, runtimeToken: 'tok' }, runtimeWithMissing);
+    assert.equal(plan.total, 2);
+    assert.equal(plan.skipped, 1);
+    assert.deepEqual(plan.items.map(r => r.uid), [1, 2]);
+
+    // Without missingBooks declaration, missing entry still triggers fail-closed WORLDBOOK_RUNTIME_UNAVAILABLE
+    assert.throws(
+        () => e.s.features.read({ kind: 'plan', presetId: presetA.presetId, revision: 1, runtimeToken: 'tok' }, { ...runtimeWithMissing, missingBooks: [] }),
+        { code: 'WORLDBOOK_RUNTIME_UNAVAILABLE' },
+    );
+
+    // Scoped unknownBooks: colA roll & preset-capture SUCCEED even though colB's BookBroken is in unknownBooks
+    const sessions = new WorldbookCandidateSessions();
+    const ctx = { userRoot: 'u1', contextId: 'c1' };
+    const rollA = sessions.read(ctx, e.s, { kind: 'roll', scope: { columnId: colA }, runtimeToken: 'tok', limit: 5 }, runtimeWithMissing);
+    assert.equal(rollA.items.length, 1);
+    assert.equal(rollA.items[0].source.uid, 1);
+    // colB roll and global roll MUST fail closed because BookBroken is in scope
+    assert.throws(() => sessions.read(ctx, e.s, { kind: 'roll', scope: { columnId: colB }, runtimeToken: 'tok', limit: 5 }, runtimeWithMissing), { code: 'WORLDBOOK_RUNTIME_UNAVAILABLE' });
+    assert.throws(() => sessions.read(ctx, e.s, { kind: 'roll', scope: {}, runtimeToken: 'tok', limit: 5 }, runtimeWithMissing), { code: 'WORLDBOOK_RUNTIME_UNAVAILABLE' });
+
+    // preset-capture on colA succeeds; global preset-capture fails closed due to BookBroken in colB
+    const capturedA = e.s.execute(
+        { commandId: token(), action: 'preset-capture', data: { id: presetA.presetId, revision: 1, runtimeToken: 'tok' } },
+        { getRuntime: () => runtimeWithMissing },
+    );
+    assert.equal(capturedA.revision, 2);
+    const globalPreset = e.send('preset-create', { name: '全局方案', columnId: null, memberIds: [] });
+    assert.throws(
+        () => e.s.execute(
+            { commandId: token(), action: 'preset-capture', data: { id: globalPreset.presetId, revision: 1, runtimeToken: 'tok' } },
+            { getRuntime: () => runtimeWithMissing },
+        ),
+        { code: 'WORLDBOOK_RUNTIME_UNAVAILABLE' },
+    );
+});

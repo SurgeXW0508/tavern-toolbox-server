@@ -42,4 +42,20 @@ test('existing explicit budgets remain authoritative and invalid/unsafe numeric 
     for (const key of ['maxDimension', 'maxPixels', 'maxFrames', 'maxFramePixels', 'maxConcurrentImports'])
         assert.equal(config({ maxBytes: MEDIA_CEILINGS.maxBytes, [key]: DEFAULT_POLICY.media[key] + 1 }).mediaError, 'INVALID_MEDIA_CONFIG');
     assert.equal(config({}, { globalConcurrency: NETWORK_CEILINGS.globalConcurrency + 1 }).networkError, 'INVALID_NETWORK_CONFIG');
+    assert.equal(NETWORK_DEFAULTS.perUserConcurrency, 6);
+    assert.equal(NETWORK_DEFAULTS.globalConcurrency, 12);
+    assert.equal(NETWORK_DEFAULTS.requestsPerMinute, 180);
+    assert.equal(NETWORK_CEILINGS.perUserConcurrency, 16);
+    assert.equal(NETWORK_CEILINGS.globalConcurrency, 32);
+    assert.equal(NETWORK_CEILINGS.requestsPerMinute, 600);
+    const custom = config({}, { perUserConcurrency: 10, globalConcurrency: 24, requestsPerMinute: 480 });
+    assert.equal(custom.networkError, null);
+    assert.equal(custom.network.perUserConcurrency, 10);
+    assert.equal(custom.network.globalConcurrency, 24);
+    assert.equal(custom.network.requestsPerMinute, 480);
+    const conservative = config({}, { perUserConcurrency: 2, globalConcurrency: 4, requestsPerMinute: 30 });
+    assert.equal(conservative.networkError, null);
+    assert.equal(conservative.network.perUserConcurrency, 2);
+    assert.equal(config({}, { perUserConcurrency: 17 }).networkError, 'INVALID_NETWORK_CONFIG');
+    assert.equal(config({}, { requestsPerMinute: 601 }).networkError, 'INVALID_NETWORK_CONFIG');
 });
