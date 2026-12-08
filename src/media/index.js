@@ -1,5 +1,5 @@
 import { MediaStore } from './store.js';
-import { MediaFailure, validateImage } from './validation.js';
+import { MediaFailure, validateImage, MEDIA_IMAGE_MIME_TYPES } from './validation.js';
 
 export { MediaFailure } from './validation.js';
 
@@ -62,7 +62,7 @@ export function createMedia(config, network) {
             limits: { maxBytes: policy.maxBytes, quotaBytes: policy.quotaBytes, maxDimension: policy.maxDimension,
                 maxPixels: policy.maxPixels, maxFrames: policy.maxFrames, maxFramePixels: policy.maxFramePixels,
                 maxConcurrentImports: policy.maxConcurrentImports, maxPresentationAssets:48 },
-            constraints: { profiles: ['image'], mimeTypes: ['image/jpeg', 'image/png', 'image/webp', 'image/gif'],
+            constraints: { profiles: ['image'], mimeTypes: MEDIA_IMAGE_MIME_TYPES,
                 supportedAnimation: ['gif'], storage: 'sqlite-filesystem', refProvider: 'server' } }],
         initialize: async () => {
             if (config.policy.mediaError) { initializationError = config.policy.mediaError; throw new Error(initializationError); }
@@ -94,7 +94,7 @@ export function createMedia(config, network) {
             try {
                 const state = network.definition.health().state;
                 if (state !== 'ready' && state !== 'degraded') throw new MediaFailure('NETWORK_UNAVAILABLE');
-                const result = await network.fetchImage(url, context.contextId, signal);
+                const result = await network.fetchImage(url, context.contextId, signal, MEDIA_IMAGE_MIME_TYPES);
                 return await importBytes(context, result.body, result.mime, true);
             } finally { release(); }
         },

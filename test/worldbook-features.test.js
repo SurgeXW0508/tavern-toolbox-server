@@ -257,7 +257,7 @@ test('Whole-book rebind preserves Source ID, rejects target ownership collision,
                 uid: a.source.uid,
                 bindingRevision: 3,
                 lifecycle: 'active',
-                title: '连续性确认',
+                title: a.source.title,
             },
         ],
     });

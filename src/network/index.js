@@ -70,7 +70,7 @@ export function createNetwork(config, { resolver, open = openApproved, clock = (
         shutdown: () => { for (const controller of active) controller.abort(); },
     };
 
-    async function fetchImage(url, contextId, clientSignal) {
+    async function fetchImage(url, contextId, clientSignal, acceptedTypes = MIME) {
         if (state !== 'ready') fail('CAPABILITY_UNAVAILABLE');
         // Each request uses one policy snapshot, including all redirect hops.
         const policy = config.policy.network;
@@ -108,7 +108,9 @@ export function createNetwork(config, { resolver, open = openApproved, clock = (
                 visited.add(target.url.href);
                 let connection;
                 try {
-                    connection = await open(target, policy, controller.signal);
+                    connection = acceptedTypes === MIME
+                        ? await open(target, policy, controller.signal)
+                        : await open(target, policy, controller.signal, undefined, { accept: acceptedTypes.join(',') });
                     transportFailed = false;
                 } catch (error) {
                     if (controller.signal.aborted || error?.message === 'REMOTE_TIMEOUT') fail('REMOTE_TIMEOUT');
@@ -149,7 +151,9 @@ export function createNetwork(config, { resolver, open = openApproved, clock = (
                     } finally { clearTimeout(idle); }
                     const body = Buffer.concat(chunks, bytes);
                     if (!body.length) fail('VALIDATION_FAILED');
-                    return { body, mime: mediaType(body, response.headers['content-type']), redirects };
+                    const mime = mediaType(body, response.headers['content-type']);
+                    if (!acceptedTypes.includes(mime)) fail('UNSUPPORTED_MEDIA_TYPE');
+                    return { body, mime, redirects };
                 } finally { close(); }
             }
         } finally {

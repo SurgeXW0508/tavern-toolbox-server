@@ -137,6 +137,21 @@ test('global source-migrate merges into an existing target source without collis
     assert.equal(e.s.one('SELECT COUNT(*) n FROM wb_bindings WHERE repair_pending=1').n, 3);
     assert.equal(e.s.one('SELECT COUNT(*) n FROM materials WHERE source_id=?', targetSource.id).n, 4);
 
+    const pending = e.s.one(
+        'SELECT m.id,m.entry_uid,b.lifecycle,b.revision FROM materials m JOIN wb_bindings b ON b.material_id=m.id WHERE m.source_id=? AND b.repair_pending=1',
+        targetSource.id,
+    );
+    assert.equal(pending.lifecycle, 'detached');
+    e.send('binding-observe', { observations: [{
+        id: pending.id, sourceId: targetSource.id, locator: '【b】', uid: pending.entry_uid,
+        bindingRevision: pending.revision, lifecycle: 'active', title: 'A different entry',
+    }] });
+    const guarded = e.s.one('SELECT m.entry_title,b.lifecycle,b.repair_pending FROM materials m JOIN wb_bindings b ON b.material_id=m.id WHERE m.id=?', pending.id);
+    assert.equal(guarded.lifecycle, 'detached');
+    assert.equal(guarded.repair_pending, 0);
+    assert.equal(guarded.entry_title, 'Entry ' + pending.entry_uid);
+
+
     // Legacy source-rebind still enforces WORLDBOOK_SOURCE_COLLISION on single-column source
     e.send('column-import', { ...e.batch([{ uid: 99, title: 'Solo' }]), locator: 'solo' });
     const solo = e.s.one("SELECT * FROM sources WHERE locator='solo'");

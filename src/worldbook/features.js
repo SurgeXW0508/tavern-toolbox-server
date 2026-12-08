@@ -75,7 +75,7 @@ export class WorldbookFeatures {
             const affectedColumns = s.all('SELECT DISTINCT column_id FROM materials WHERE source_id=?', current.id);
             // Invalidate only the migrating source's bindings; keep already verified target bindings untouched.
             s.run(
-                'UPDATE wb_bindings SET repair_pending=1,revision=revision+1 WHERE material_id IN(SELECT id FROM materials WHERE source_id=?)',
+                "UPDATE wb_bindings SET lifecycle='detached',repair_pending=1,revision=revision+1 WHERE material_id IN(SELECT id FROM materials WHERE source_id=?)",
                 current.id,
             );
             s.run('UPDATE materials SET source_id=? WHERE source_id=?', target.id, current.id);
@@ -92,7 +92,7 @@ export class WorldbookFeatures {
         // The explicit continuity decision invalidates all old observations. A
         // successful target read, not this command, classifies each UID.
         s.run(
-            'UPDATE wb_bindings SET repair_pending=1,revision=revision+1 WHERE material_id IN(SELECT id FROM materials WHERE source_id=?)',
+            "UPDATE wb_bindings SET lifecycle='detached',repair_pending=1,revision=revision+1 WHERE material_id IN(SELECT id FROM materials WHERE source_id=?)",
             current.id,
         );
         return { sourceId: current.id, sourcesChanged: true };
@@ -285,18 +285,15 @@ export class WorldbookFeatures {
                     skipped++;
                     continue;
                 }
-                const title =
-                    observation.lifecycle === 'active'
-                        ? (observation.title ?? row.entry_title)
-                        : row.entry_title;
-                if (
-                    row.repair_pending ||
-                    row.lifecycle !== observation.lifecycle ||
-                    title !== row.entry_title
-                ) {
+                // A UID is scoped to its book. After a move it can belong to another entry.
+                const lifecycle = row.repair_pending && (!row.entry_title || observation.title !== row.entry_title)
+                    ? 'detached'
+                    : observation.lifecycle;
+                const title = lifecycle === 'active' ? (observation.title ?? row.entry_title) : row.entry_title;
+                if (row.repair_pending || row.lifecycle !== lifecycle || title !== row.entry_title) {
                     s.run(
                         'UPDATE wb_bindings SET lifecycle=?,repair_pending=0,revision=revision+1 WHERE material_id=?',
-                        observation.lifecycle,
+                        lifecycle,
                         row.id,
                     );
                     s.run('UPDATE materials SET entry_title=? WHERE id=?', title, row.id);
