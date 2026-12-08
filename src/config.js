@@ -35,8 +35,9 @@ function validateMedia(value) {
 
 export const NETWORK_DEFAULTS = Object.freeze({ maxBytes: 64 * 1024 * 1024, maxRedirects: 3,
     connectTimeoutMs: 5000, firstByteTimeoutMs: 10000, idleTimeoutMs: 10000,
-    totalTimeoutMs: 30000, perUserConcurrency: 2, globalConcurrency: 4, requestsPerMinute: 30 });
-export const NETWORK_CEILINGS = Object.freeze({ ...NETWORK_DEFAULTS, maxBytes: MEDIA_CEILINGS.maxBytes });
+    totalTimeoutMs: 30000, perUserConcurrency: 6, globalConcurrency: 12, requestsPerMinute: 180 });
+export const NETWORK_CEILINGS = Object.freeze({ ...NETWORK_DEFAULTS, maxBytes: MEDIA_CEILINGS.maxBytes,
+    perUserConcurrency: 16, globalConcurrency: 32, requestsPerMinute: 600 });
 
 // Audio budgets never consume image fetch slots or inherit its short total timeout.
 export const AUDIO_DEFAULTS = Object.freeze({ maxResourceBytes: 256 * 1024 * 1024,
