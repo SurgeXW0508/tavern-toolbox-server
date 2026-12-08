@@ -220,31 +220,38 @@ function enablePlan(s, input, runtime) {
     const exact = preset.column_id !== null;
     if (exact && !input.runtimeToken) fail('WORLDBOOK_RUNTIME_EXPIRED');
     if (exact && runtime && !runtime.observed) fail('WORLDBOOK_RUNTIME_UNAVAILABLE');
+    const missingBooksJson = JSON.stringify(runtime?.missingBooks || []);
+    const unknownBooksJson = JSON.stringify(runtime?.unknownBooks || []);
     const args = exact ? [preset.column_id] : [preset.id];
-    const base = `WITH chosen AS(SELECT m.id,m.source_id,m.entry_uid,m.entry_title,m.name,s.locator,b.lifecycle,b.revision binding_revision,
+    const base = `WITH missing_books AS(SELECT value locator FROM json_each(?)),
+        chosen AS(SELECT m.id,m.source_id,m.entry_uid,m.entry_title,m.name,s.locator,b.lifecycle,b.revision binding_revision,
         CASE WHEN EXISTS(SELECT 1 FROM wb_preset_members pm WHERE pm.preset_id=? AND pm.material_id=m.id) THEN 1 ELSE 0 END desired
         FROM materials m JOIN sources s ON s.id=m.source_id JOIN wb_bindings b ON b.material_id=m.id WHERE ${exact ? 'm.column_id=?' : 'EXISTS(SELECT 1 FROM wb_preset_members pm WHERE pm.preset_id=? AND pm.material_id=m.id)'}),
-        ranked AS(SELECT *,row_number() OVER(PARTITION BY source_id,entry_uid ORDER BY desired DESC,id) member FROM chosen WHERE lifecycle='active')`;
+        ranked AS(SELECT *,row_number() OVER(PARTITION BY source_id,entry_uid ORDER BY desired DESC,id) member FROM chosen WHERE lifecycle='active' AND NOT EXISTS(SELECT 1 FROM missing_books mb WHERE mb.locator=chosen.locator))`;
     if (exact && runtime?.observed) {
         const unknown = s.one(
             base +
-                ` SELECT COUNT(*) n FROM ranked chosen WHERE member=1 AND NOT EXISTS(SELECT 1 FROM json_each(?) r WHERE json_extract(r.value,'$.locator')=chosen.locator AND json_extract(r.value,'$.uid')=chosen.entry_uid)`,
+                ` SELECT COUNT(*) n FROM ranked chosen WHERE member=1 AND (EXISTS(SELECT 1 FROM json_each(?) ub WHERE ub.value=chosen.locator) OR NOT EXISTS(SELECT 1 FROM json_each(?) r WHERE json_extract(r.value,'$.locator')=chosen.locator AND json_extract(r.value,'$.uid')=chosen.entry_uid))`,
+            missingBooksJson,
             preset.id,
             ...args,
+            unknownBooksJson,
             JSON.stringify(runtime.bindings),
         ).n;
         if (unknown) fail('WORLDBOOK_RUNTIME_UNAVAILABLE');
     }
-    const total = s.one(base + ' SELECT COUNT(*) n FROM ranked WHERE member=1', preset.id, ...args).n;
+    const total = s.one(base + ' SELECT COUNT(*) n FROM ranked WHERE member=1', missingBooksJson, preset.id, ...args).n;
     const rows = s.all(
         base + ' SELECT * FROM ranked WHERE member=1 ORDER BY source_id,entry_uid LIMIT 50 OFFSET ?',
+        missingBooksJson,
         preset.id,
         ...args,
         (page(input) - 1) * 50,
     );
     const skipped = s.one(
-        "SELECT COUNT(*) n FROM wb_preset_members pm JOIN wb_bindings b ON b.material_id=pm.material_id WHERE pm.preset_id=? AND b.lifecycle='detached'",
+        "SELECT COUNT(*) n FROM wb_preset_members pm JOIN materials m ON m.id=pm.material_id JOIN sources s ON s.id=m.source_id JOIN wb_bindings b ON b.material_id=m.id WHERE pm.preset_id=? AND (b.lifecycle='detached' OR (b.lifecycle='active' AND EXISTS(SELECT 1 FROM json_each(?) mb WHERE mb.value=s.locator)))",
         preset.id,
+        missingBooksJson,
     ).n;
     return {
         items: rows.map((r) => ({

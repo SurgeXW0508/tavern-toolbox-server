@@ -27,6 +27,42 @@ function checkFolderScope(store, scope) {
         fail('WORLDBOOK_TREE_CHANGED');
 }
 
+function hasUnknownBookInScope(store, scope, unknownBooks) {
+    if (!Array.isArray(unknownBooks) || !unknownBooks.length) return false;
+    const unknownJson = JSON.stringify(unknownBooks);
+    if (scope?.folderId) {
+        return Boolean(
+            store.one(
+                `WITH RECURSIVE branch(id) AS(SELECT id FROM folders WHERE id=? AND column_id=? UNION SELECT f.id FROM folders f JOIN branch b ON f.parent_id=b.id WHERE f.column_id=?)
+                 SELECT 1 FROM materials m JOIN sources s ON s.id=m.source_id JOIN wb_bindings b ON b.material_id=m.id
+                 WHERE m.column_id=? AND m.parent_id IN(SELECT id FROM branch) AND b.lifecycle='active' AND s.locator IN(SELECT value FROM json_each(?)) LIMIT 1`,
+                scope.folderId,
+                scope.columnId,
+                scope.columnId,
+                scope.columnId,
+                unknownJson,
+            ),
+        );
+    }
+    if (scope?.columnId) {
+        return Boolean(
+            store.one(
+                `SELECT 1 FROM materials m JOIN sources s ON s.id=m.source_id JOIN wb_bindings b ON b.material_id=m.id
+                 WHERE m.column_id=? AND b.lifecycle='active' AND s.locator IN(SELECT value FROM json_each(?)) LIMIT 1`,
+                scope.columnId,
+                unknownJson,
+            ),
+        );
+    }
+    return Boolean(
+        store.one(
+            `SELECT 1 FROM materials m JOIN sources s ON s.id=m.source_id JOIN wb_bindings b ON b.material_id=m.id
+             WHERE b.lifecycle='active' AND s.locator IN(SELECT value FROM json_each(?)) LIMIT 1`,
+            unknownJson,
+        ),
+    );
+}
+
 // A selection cursor retains a seed and one bounded response, not an ID pool.
 export class WorldbookCandidateSessions {
     constructor(now = () => Date.now()) {
@@ -47,7 +83,7 @@ export class WorldbookCandidateSessions {
                 this.sessions.delete(input.sessionId);
             return { ended: true };
         }
-        if (!['roll', 'discovery'].includes(input.kind) || !runtime?.observed || runtime.unknownBooks.length)
+        if (!['roll', 'discovery'].includes(input.kind) || !runtime?.observed)
             fail('WORLDBOOK_RUNTIME_UNAVAILABLE');
         let session = input.sessionId ? this.sessions.get(id(input.sessionId)) : null;
         if (
@@ -61,6 +97,12 @@ export class WorldbookCandidateSessions {
         const scope = input.scope !== undefined ? candidateScope(input.scope) : null;
         if (session && scope && JSON.stringify(scope) !== JSON.stringify(session.scope))
             fail('WORLDBOOK_VALIDATION');
+        const effectiveScope = session ? session.scope : (scope ?? candidateScope());
+        const effectiveFolderScope = session ? session.folderScope : folderScope(store, effectiveScope);
+        // Validate tree and scoped runtime health before mutating or creating a session.
+        checkFolderScope(store, effectiveFolderScope);
+        if (hasUnknownBookInScope(store, effectiveScope, runtime.unknownBooks))
+            fail('WORLDBOOK_RUNTIME_UNAVAILABLE');
         if (!session) {
             const owned = [...this.sessions.values()].filter((row) => row.userRoot === context.userRoot);
             if (owned.length >= 4 || this.sessions.size >= 16) fail('RESOURCE_BUSY');
@@ -68,8 +110,8 @@ export class WorldbookCandidateSessions {
                 id: newId('selection'),
                 seed: newId('seed').replaceAll('-', '').slice(4),
                 kind: input.kind,
-                scope: scope ?? candidateScope(),
-                folderScope: folderScope(store, scope ?? {}),
+                scope: effectiveScope,
+                folderScope: effectiveFolderScope,
                 userRoot: context.userRoot,
                 contextId: context.contextId,
                 cursor: 0,
@@ -82,9 +124,6 @@ export class WorldbookCandidateSessions {
             };
             this.sessions.set(session.id, session);
         }
-        // Validate even a cached cursor replay. Keep the invalid session until
-        // TTL/end so it can never silently restart under a changed tree.
-        checkFolderScope(store,session.folderScope);
         const cursor = integer(input.cursor ?? 0),
             limit = integer(input.limit ?? (input.kind === 'roll' ? 3 : 20), 1, 20);
         if (cursor === session.lastCursor) return session.response;

@@ -223,3 +223,39 @@ test('Optional Worldbook video reads/unlinks stay independent of disabled source
  const receipt=await f.request('/v1/worldbook/video/operation',{data:{commandId:cmd.commandId}});assert.equal(receipt.body.data.found,true);assert.equal(receipt.body.data.result.video.revision,2);
  const old=await fixture(t,false);assert.equal(old.status.capabilities.find(row=>row.id==='worldbook.video').operations.find(row=>row.id==='command').available,false);
 });
+
+test('HTTP worldbook.core exposes runtimeMissingBooks/globalSourceMigrate, accepts missingBooks on runtime transfer, and supports global source-migrate merge',async t=>{
+ const e=await fixture(t),cap=e.status.capabilities.find(row=>row.id==='worldbook.core');
+ assert.equal(cap.constraints.reconcileVersion,1);
+ assert.equal(cap.constraints.runtimeMissingBooks,true);
+ assert.equal(cap.constraints.globalSourceMigrate,true);
+ const send=async(action,data)=>{const r=await e.request('/v1/worldbook/commands',{data:command(action,data)});assert.equal(r.status,200);return r.body.data;};
+ const col=(await send('column-create',{profile:{title:'合并测试',description:'',icon:{type:'builtin',value:'book'},accent:'#123456'},materials:[
+  {name:'A',source:{locator:'BookA',uid:1,title:'A'}},
+  {name:'B1',source:{locator:'b',uid:10,title:'B1'}},
+  {name:'B2',source:{locator:'b',uid:11,title:'B2'}},
+ ]})).column.id;
+ const items=(await e.request('/v1/worldbook/catalog?columnId='+col)).body.data.items;
+ const b1=items.find(r=>r.name==='B1');
+ // Rebind 1 item to '【b】' first
+ await send('binding-rebind',{id:b1.id,bindingRevision:b1.bindingRevision,source:{locator:'【b】',uid:10,title:'B1'}});
+ // Observed runtime declares 'b' in missingBooks -> catalog enabled, roll, preset plan all succeed!
+ const rt=await e.request('/v1/worldbook/runtime',{data:{mode:'observed',offset:0,bindings:[{locator:'BookA',uid:1,enabled:true},{locator:'【b】',uid:10,enabled:false}],unknownBooks:[],missingBooks:['b'],complete:true}});
+ assert.equal(rt.status,200);
+ const runtimeToken=rt.body.data.token;
+ const enabled=await e.request('/v1/worldbook/catalog?status=enabled&runtimeToken='+runtimeToken);
+ assert.equal(enabled.status,200);assert.equal(enabled.body.data.total,1);
+ const preset=await send('preset-create',{name:'混合方案',columnId:col,memberIds:items.map(r=>r.id)});
+ const plan=await e.request('/v1/worldbook/features',{data:{kind:'plan',presetId:preset.presetId,revision:1,runtimeToken}});
+ assert.equal(plan.status,200);assert.equal(plan.body.data.total,2);assert.equal(plan.body.data.skipped,1);
+ // Invalid missingBooks on non-zero offset is rejected with 400
+ assert.equal((await e.request('/v1/worldbook/runtime',{data:{mode:'observed',token:runtimeToken,offset:1,bindings:[],missingBooks:['b'],complete:true}})).status,400);
+ // Global source-impact & source-migrate without columnId merges 'b' -> '【b】'
+ const sources=(await e.request('/v1/worldbook/sources')).body.data.items;
+ const oldB=sources.find(s=>s.locator==='b'),newB=sources.find(s=>s.locator==='【b】');
+ const impact=(await e.request('/v1/worldbook/features',{data:{kind:'source-impact',sourceId:oldB.id}})).body.data;
+ assert.equal(impact.total,1);
+ const migrated=await send('source-migrate',{id:oldB.id,revision:impact.source.revision,locator:'【b】',impactToken:impact.impactToken});
+ assert.equal(migrated.sourceId,newB.id);assert.equal(migrated.mergedFromSourceId,oldB.id);assert.deepEqual(migrated.sourceIdsRemoved,[oldB.id]);
+});
+
