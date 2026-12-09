@@ -2,6 +2,8 @@ import { createAiConnections } from './ai-connections/store.js';
 import { createAccountDocuments } from './account-documents/store.js';
 import { attachAccountDocumentRoutes } from './account-documents/routes.js';
 import { createAccountRecords } from './account-records/store.js';
+import { genesisRecordConsumers } from './genesis/consumers.js';
+import { createGenesisMediaProjection, GENESIS_MEDIA_CONTEXT } from './genesis/media-references.js';
 import { advisorRecordConsumers } from './account-documents/oracle-advisor.js';
 import { diagnosisRecordConsumers } from './account-documents/oracle-diagnosis.js';
 import { correctionRecordConsumers } from './account-documents/oracle-correction.js';
@@ -92,9 +94,13 @@ export async function createCore({ policyOptions, registerModules, networkOption
     registry.register(aiConnections.definition);
     const documents = createAccountDocuments(config);
     registry.register(documents.definition);
-    // Only audited Oracle Consumers in production; tests may inject a registry.
+    const media = createMedia(config, network);
+    if (!accountRecordsOptions) media.definition.capabilities[0].constraints.genesisContext = GENESIS_MEDIA_CONTEXT;
+    const coordinate = createReferenceCoordinator();
+    // Production Consumers are registered here. Tests may inject a registry.
     const records = createAccountRecords(config, accountRecordsOptions || {
         now,
+        projection: createGenesisMediaProjection(media, coordinate),
         consumers: [
             ...advisorRecordConsumers,
             ...diagnosisRecordConsumers,
@@ -102,6 +108,7 @@ export async function createCore({ policyOptions, registerModules, networkOption
             ...lorebookRecordConsumers,
             ...evolutionRecordConsumers,
             ...presetRecordConsumers,
+            ...genesisRecordConsumers,
         ],
     });
     registry.register(records.definition);
@@ -112,8 +119,6 @@ export async function createCore({ policyOptions, registerModules, networkOption
     registry.register(audioSources.assets.definition);
     const audioLibrary = createAudioLibrary(config, audioSources.assets);
     registry.register(audioLibrary.definition);
-    const media = createMedia(config, network);
-    const coordinate = createReferenceCoordinator();
     const video = createVideo(config, { now, media, coordinate });
     const worldbook = createWorldbook(config, { now, media, video, coordinate });
     registry.register(worldbook.definition);
@@ -131,6 +136,9 @@ export async function createCore({ policyOptions, registerModules, networkOption
     governance.register(localization.referenceProvider);
     governance.register(business.referenceProvider);
     governance.register(worldbook.referenceProvider);
+    if (!accountRecordsOptions) governance.register({
+        id: 'genesis', consumer: 'genesis', label: '创世工坊', enumerate: records.projectedReferences,
+    });
     registry.register(governance.definition);
     registry.register(video.definition);
     registry.register(worldbook.videoDefinition);
@@ -307,8 +315,15 @@ export async function createCore({ policyOptions, registerModules, networkOption
             const disconnected = () => { if (!res.writableEnded) controller.abort(); };
             res.once('close', disconnected);
             try {
-                if ((!binary || mutation) && req.get('X-TTB-Protocol') !== '1.0')
+                const mediaScope = req.get('X-TTB-Media-Scope');
+                if ((!binary || mutation || mediaScope !== undefined) && req.get('X-TTB-Protocol') !== '1.0')
                     throw new MediaFailure('PROTOCOL_INCOMPATIBLE');
+                if (mediaScope !== undefined) {
+                    if (mediaScope !== GENESIS_MEDIA_CONTEXT || !['localImport', 'read'].includes(operation)) {
+                        throw new MediaFailure('INVALID_REQUEST');
+                    }
+                    if (req.get('X-TTB-Context') !== context.contextId) throw new MediaFailure('CONTEXT_CHANGED');
+                }
                 if (mutation && !mutationGate(req, config.policy.core.allowedOrigins))
                     throw new MediaFailure('CSRF_REJECTED');
                 let result;

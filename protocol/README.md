@@ -26,7 +26,7 @@ Both routes require authenticated ST user, `X-TTB-Protocol: 1.0` and exact `X-TT
 
 Errors: `INVALID_REQUEST` (400), `CSRF_REJECTED` (403), `DOCUMENT_NOT_REGISTERED` (404), `DOCUMENT_SCHEMA_INCOMPATIBLE` / `REVISION_CONFLICT` / `CONTEXT_CHANGED` (409), `DOCUMENT_TOO_LARGE` (413), `DOCUMENT_INVALID` (422), `DOCUMENT_STORE_UNAVAILABLE` (503).
 
-### Registered Account Document Consumers (11)
+### Registered Account Document Consumers (14)
 
 | Consumer ID | Schema | Max bytes | Payload summary & key limits |
 | --- | ---: | ---: | --- |
@@ -41,6 +41,9 @@ Errors: `INVALID_REQUEST` (400), `CSRF_REJECTED` (403), `DOCUMENT_NOT_REGISTERED
 | `oracle-evolution-settings` | 1 | 2 MiB | 10-key `settingsVersion: 2` (`connectionId`, `customTemplates ≤30` rejecting `char/place/item`, 9-node main recipe incl. `linked-assets`, `promptProfiles ≤100`, `quickCommands ≤50`, `wandPromptLocked`, `wandRecipe` ≤32 text nodes, `assetHeadersLocked`, `assetHeaders ≤32`) |
 | `preset-workspace` | 1 | 1 MiB | `workspaceVersion: 1`, `favoriteCategories ≤200`, `favoriteSummaries ≤2000`, `switchPlanGroups ≤200`, `switchPlanSummaries ≤1000`, `workflow: {setups ≤1000, bindings ≤1000}` (strict `setupId` ref integrity; rejects `in_use` target preset names) |
 | `preset-identity` | 1 | 2 MiB | `identityVersion: 1`, `presets ≤1000` (unique tokens), `pairs ≤25000` (`leftToken\0rightToken`), optional `references`, `organization` (`presetGroups ≤200`, `presetAssignments`, `presetMeta`, `promptGroups ≤200/preset`, `promptAssignments`), `authorDefaults ≤2000/preset`, `customPrompts ≤2000/preset` (`origin: 'stitch'\|'custom'`) |
+| `genesis-runtime-profiles` | 1 | 1 MiB | `{schemaVersion:1,activeProfileId,sendMode,profiles,updatedAt,extensions?}`; up to 30 v2 profiles |
+| `genesis-node-library` | 1 | 2 MiB | `{schemaVersion:2,items,sets,categories,order,categoryOrder}`; complete orders and set/category references validated as one document |
+| `genesis-catalog` | 1 | 1 MiB | `{appSummaries,templateSummaries,favoriteSummaries}`; array order is display order, favorite previews ≤160 UTF-16 units |
 
 ## Account Records 1.0 (`account.records`)
 
@@ -57,7 +60,7 @@ Independent of `account.documents` and `business.collections`. Production consum
 - **Errors**: `INVALID_REQUEST`/`RECORD_ID_INVALID`/`RECORD_CURSOR_INVALID` (400), `CSRF_REJECTED` (403), `RECORD_CONSUMER_NOT_REGISTERED`/`RECORD_NOT_FOUND` (404), `REVISION_CONFLICT`/`RECORD_DELETED`/`RECORD_COLLECTION_FULL`/`RECORD_SCHEMA_INCOMPATIBLE`/`CONTEXT_CHANGED`/`PROTOCOL_INCOMPATIBLE` (409), `RECORD_TOO_LARGE` (413), `RECORD_INVALID` (422), `RECORD_STORE_BUSY`/unavailable/corrupt (503).
 - **Oracle chat identities**: `{kind:'character'|'group',owner:string,chat:string}` (nonempty `≤512` chars); frontend derives SHA-256 record IDs. Oracle connection refs are empty or `cloud:[A-Za-z0-9_-]{1,96}`.
 
-### Registered Account Record Consumers (24)
+### Registered Account Record Consumers (29)
 
 | Consumer ID | Schema | Deletable | Per-record / count / total storage budgets | Payload & domain invariants |
 | --- | ---: | --- | --- | --- |
@@ -85,6 +88,18 @@ Independent of `account.documents` and `business.collections`. Production consum
 | `oracle-evolution-workspace` | 1 | yes | 512 KiB / 5,000 / 64 MiB | `{identity,workspace}` (strict 7-key chat workspace; rejects device-local `unconfirmedCardWrite`) |
 | `preset-favorites` | 1 | yes | 512 KiB / 2,000 / 64 MiB | Full favorite prompt body (`sourceSnapshot.sameAsPrompt` dedup, `variableProvenance ≤200`, recursive safe-JSON `depth ≤8`, `keys ≤64`, rejects `__proto__/prototype/constructor`) |
 | `preset-switch-plans` | 1 | yes | 512 KiB / 1,000 / 64 MiB | `{id,name,targetPresetName,groupId,pinned,order,note,baseline,states,defaultStates,...}` (`baseline ≤2000`, `tokens ≤48`, strict 1:1 `states` keys, rejects `in_use` target) |
+| `genesis-apps` | 1 | yes | 512 KiB / 500 / 64 MiB | `{app,quickCommands}`; v3 App with `null` or `cloud:<id>` connection, ≤50 commands |
+| `genesis-templates` | 1 | yes | 512 KiB / 500 / 64 MiB | `{id,app,quickCommands?,createdAt,updatedAt}`; independent App snapshot, null connection |
+| `genesis-favorites` | 1 | yes | 512 KiB / 2,000 / 128 MiB | Independent full text, note, presentation and provenance, including sources that have since been removed |
+| `genesis-thread-index` | 1 | yes | 64 KiB / 5,000 / 64 MiB | `{scope,appId,threads}`; ordered summaries, up to 50, new entries target live threads in the same scope |
+| `genesis-threads` | 1 | yes | 2 MiB / 15,000 / 256 MiB | `{scope,appId,thread}`; all message versions, active version IDs and server media references |
+
+### Genesis account wire details
+
+- [Payload fixture](genesis.account-1.0.fixture.json). Record IDs are lowercase SHA-256 hex of compact UTF-8 JSON. Asset records hash the logical ID as a JSON string (for App use `app.id`). Index records hash `[scope.kind, scope.owner ?? null, scope.chat ?? null, appId]`; thread records append `thread.id`. Scope is exactly `{kind:"global"}` or `{kind:"character"|"group",owner,chat}`. Storage is independently isolated by authenticated ST user.
+- An App must be active to commit its index and threads. Index entries are ordered proposed summaries, while the thread owns message and version content. Create the thread before adding its index entry. Remove the index entry before tombstoning the thread. Archived favorites and templates are independent. For App/template/favorite lists, use the catalog and hydrate details by ID. Generic record listing remains metadata-only.
+- An attachment carries `id,name,type,size,width,height,createdAt,mediaRef` with `mediaRef:{provider:"server",assetId}`. Display fields are hints. The media store owns the original bytes and authoritative metadata. Caps are 256 references per thread and 32,768 per account. Binding an absent or unhealthy new original returns `RECORD_MEDIA_UNAVAILABLE` (409). Existing broken references can be kept during text edits or explicitly removed. Media Center reads Genesis references; detach from the owning thread through its CAS commit.
+- When `media.assets.constraints.genesisContext` is advertised, pass its value as `X-TTB-Media-Scope` and the current `X-TTB-Context` plus `X-TTB-Protocol: 1.0` to local media import and Original/Thumbnail reads. The optional scoped path enforces the exact request context. Existing media clients retain their prior contract.
 
 ## Network, Policy, AI Connections & Business
 

@@ -33,8 +33,11 @@ function migrationChain(consumer, fromVersion) {
     return steps;
 }
 
-export function createAccountRecords(config, { consumers = [], now = () => Date.now() } = {}) {
+export function createAccountRecords(config, { consumers = [], now = () => Date.now(), projection = null } = {}) {
     const registered = registerConsumers(consumers), cursorSecret = randomBytes(32);
+    if (projection && (!registered.has(projection.consumerId) || registered.get(projection.consumerId).migrations?.length)) {
+        throw TypeError('Invalid record projection');
+    }
     let DatabaseSync, stopped = false;
     const consumerFor = (id, version) => {
         const c = registered.get(id);
@@ -167,7 +170,8 @@ export function createAccountRecords(config, { consumers = [], now = () => Date.
             || !integer(body.expectedRevision)) fail('INVALID_REQUEST');
         const c = consumerFor(consumerId, body.schemaVersion), expected = body.expectedRevision;
         let prepared = deletion ? null : encode(c, body.payload);
-        return use(context, db => {
+        const projected = projection?.consumerId === c.id;
+        function checkedRow(db) {
             if (deletion && !c.deletable) fail('RECORD_DELETE_FORBIDDEN');
             const row = db.prepare('SELECT schema_version,revision,deleted,created_at,updated_at,storage_bytes,payload FROM records WHERE consumer=? AND record_id=?')
                 .get(c.id, id);
@@ -183,6 +187,10 @@ export function createAccountRecords(config, { consumers = [], now = () => Date.
             if (row && row.schema_version !== c.schemaVersion) fail('RECORD_SCHEMA_INCOMPATIBLE');
             if (deletion && !row) fail('RECORD_NOT_FOUND');
             if (expected >= Number.MAX_SAFE_INTEGER) fail('RECORD_DATA_INVALID');
+            return row;
+        }
+        const commit = (before = [], after = []) => use(context, db => {
+            const row = checkedRow(db);
             const timestamp = Math.max(now(), row?.created_at || 0);
             const buildMeta = () => ({
                 now: timestamp,
@@ -263,12 +271,20 @@ export function createAccountRecords(config, { consumers = [], now = () => Date.
                 db.prepare('INSERT INTO collections(consumer,records,tombstones,bytes) VALUES(?,?,?,?) ON CONFLICT(consumer) DO UPDATE SET records=excluded.records,tombstones=excluded.tombstones,bytes=excluded.bytes')
                     .run(c.id, count, tombstones, bytes);
             }
+            if (projected) projection.write(db, { id, revision: expected + 1, payload: prepared?.parsed, before, after });
             return snapshot(db, c, id, timestamp);
         }, true);
+        if (!projected) return commit();
+        const after = projection.collect(prepared?.parsed);
+        return use(context, db => {
+            checkedRow(db);
+            return projection.readRefs(db, id, expected);
+        }).then(before => projection.withChange(context, before, after, () => commit(before, after)));
     }
     const advertised = [...registered.values()].map(({ validate, transition, beforeDelete, projectRead, migrations, tombstoneRetentionMs, ...c }) => c);
     return {
         consumer: id => consumerFor(id),
+        projectedReferences: context => projection ? use(context, projection.enumerate) : Promise.resolve([]),
         definition: { id: 'account-records', version: '0.1.0', dependsOn: ['core'],
             capabilities: [{ id: 'account.records', contract: { major: 1, minMinor: 0, maxMinor: 0 },
                 operations: ['list', 'read', 'commit', 'delete'].map(id => ({ id, available: true })),
