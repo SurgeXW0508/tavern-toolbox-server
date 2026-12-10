@@ -67,7 +67,7 @@ async function fixture(t) {
             method: 'POST', body, extra: { 'X-TTB-Media-Scope': example.mediaScope, 'Content-Type': 'image/png', ...extra },
         });
     }
-    return { json, post, request, upload, alice, bob, root,
+    return { json, post, request, upload, status, alice, bob, root,
         recordsFile: path.join(root, 'alice/tavern-toolbox-server/account-records-v1/records.sqlite') };
 }
 
@@ -98,6 +98,8 @@ test('Genesis negotiates 8 consumers and preserves legacy HTTP, payloads and per
     const consumers = id => env.alice.capabilities.find(cap => cap.id === id).constraints.consumers;
     assert.equal(consumers('account.documents').length, 14);
     assert.equal(consumers('account.records').length, 29);
+    const records = env.alice.capabilities.find(cap => cap.id === 'account.records');
+    assert.deepEqual(records.constraints.exactReadOnlyConsumers, ['genesis-thread-index']);
     const media = env.alice.capabilities.find(cap => cap.id === 'media.assets');
     assert.equal(media.constraints.genesisContext, example.mediaScope);
     const summary = (await env.json('/v1/governance/summary')).data.data;
@@ -126,11 +128,27 @@ test('Genesis negotiates 8 consumers and preserves legacy HTTP, payloads and per
     assert.equal((await read(env, documentPath('preset-workspace'))).status, 200);
     assert.equal((await env.json('/v1/account/records/genesis-apps')).data.data.records[0].payload, undefined);
 
-    const catalog = { ...example.documents['genesis-catalog'], favoriteSummaries: Array.from({ length: 2000 }, (_, i) => ({
-        id: 'fav-' + i, title: '藏', preview: '创'.repeat(160), source: example.favorite.source,
-        presentation: example.favorite.presentation, createdAt: 1, updatedAt: 1,
-    })) };
-    assert.equal(code(await commit(env, documentPath('genesis-catalog'), catalog, 1)), 'DOCUMENT_TOO_LARGE');
+    const card = { name: '创世应用', description: '跨端创作', icon: example.app.app.icon,
+        accent: '#123456', nodeCount: 4, outputMode: 'markdown', createdAt: 1, updatedAt: 1 };
+    const catalog = {
+        appSummaries: Array.from({ length: 500 }, (_, i) => ({
+            ...card, id: 'app-' + i, runtimeMode: 'inherit', connectionId: null, imageInput: { enabled: true }, importBackup: false,
+        })),
+        templateSummaries: Array.from({ length: 500 }, (_, i) => ({ ...card, id: 'template-' + i })),
+        favoriteSummaries: Array.from({ length: 2000 }, (_, i) => ({
+            id: 'fav-' + i, title: '收藏', preview: '创'.repeat(160), notePreview: '备注',
+            source: { appId: 'app-a', appName: '写作', threadTitle: '创作对话' },
+            presentation: example.favorite.presentation, createdAt: 1, updatedAt: 1,
+        })),
+    };
+    assert.ok(Buffer.byteLength(JSON.stringify(catalog)) > 1024 ** 2);
+    const catalogPath = documentPath('genesis-catalog');
+    assert.equal((await commit(env, catalogPath, catalog, 1)).status, 200);
+    const savedCatalog = (await read(env, catalogPath)).data.data;
+    assert.deepEqual(savedCatalog.payload, catalog);
+    for (const item of [...catalog.appSummaries, ...catalog.templateSummaries]) item.description = '长'.repeat(240);
+    assert.equal(code(await commit(env, catalogPath, catalog, 2)), 'DOCUMENT_TOO_LARGE');
+    assert.equal((await read(env, catalogPath)).data.data.revision, 2);
     const broken = structuredClone(example.documents['genesis-node-library']);
     broken.sets['set-a'].members = ['missing'];
     assert.equal(code(await commit(env, documentPath('genesis-node-library'), broken, 1)), 'DOCUMENT_INVALID');
@@ -146,7 +164,7 @@ test('Genesis scopes, versions, live App and index enforce the intended record o
     const env = await fixture(t);
     assert.equal(code(await commit(env, threadPath(), example.thread)), 'RECORD_TRANSITION_INVALID');
     assert.equal((await commit(env, appPath, example.app)).status, 200);
-    assert.equal(code(await commit(env, indexPath, example.index)), 'RECORD_TRANSITION_INVALID');
+    assert.equal(code(await commit(env, indexPath, example.index)), 'RECORD_READ_ONLY');
     const variant = structuredClone(example.thread);
     variant.scope = { kind: 'character', owner: '角色.png', chat: '同名 1' };
     variant.thread.messages[0].versions.push({ id: 'version-b', content: '文'.repeat(500000), source: 'edit', createdAt: 2 });
@@ -157,12 +175,17 @@ test('Genesis scopes, versions, live App and index enforce the intended record o
     invalid.thread.messages[0].activeVersionId = 'missing';
     assert.equal(code(await commit(env, threadPath(), invalid)), 'RECORD_INVALID');
     assert.equal((await commit(env, threadPath(), example.thread)).status, 200);
-    assert.equal((await commit(env, indexPath, example.index)).status, 200);
-    assert.equal(code(await erase(env, threadPath(), 1)), 'RECORD_DELETE_FORBIDDEN');
-    assert.equal((await erase(env, appPath, 1)).status, 200);
-    assert.equal(code(await commit(env, threadPath(), example.thread, 1)), 'RECORD_TRANSITION_INVALID');
-    assert.equal((await erase(env, indexPath, 1)).status, 200);
+    assert.deepEqual((await read(env, indexPath)).data.data.payload, example.index);
+    assert.equal(code(await erase(env, indexPath, 1)), 'RECORD_READ_ONLY');
     assert.equal((await erase(env, threadPath(), 1)).status, 200);
+    assert.equal((await read(env, indexPath)).data.data.status, 'missing');
+    const newThread = structuredClone(example.thread);
+    newThread.thread.id = 'new-thread-a';
+    assert.equal((await commit(env, threadPath(newThread), newThread)).status, 200);
+    newThread.thread.title = '重命名';
+    assert.equal((await commit(env, threadPath(newThread), newThread, 1)).status, 200);
+    assert.deepEqual((await read(env, indexPath)).data.data.payload.threads.map(thread => thread.id), ['new-thread-a']);
+    assert.equal((await read(env, indexPath)).data.data.payload.threads[0].title, '重命名');
 });
 
 test('Genesis protects original media across single and batch deletion, preserves branches, and isolates broken originals', async t => {
@@ -244,4 +267,120 @@ test('Genesis HTTP binding and shared hard delete cannot both succeed for the sa
         if (didDelete) assert.equal(code(written), 'RECORD_MEDIA_UNAVAILABLE');
         else assert.equal(index === 0 ? code(deleted) : deleted.data.data.items[0].code, 'MEDIA_REFERENCED');
     }
+});
+
+test('Genesis accepts opaque host identities in thread scopes, favorites, catalog, and worldbook selections', async t => {
+    const env = await fixture(t);
+    const book = ' 海/世界书 ' + '长'.repeat(260) + ' ';
+    const app = structuredClone(example.app);
+    const bookNode = {
+        id: 'worldbook', title: '世界书', enabled: true, type: 'carrier', role: 'system', source: 'worldbook',
+        options: { mode: 'selected', selectedBooks: [book], selectedEntries: [{ book, uid: 42, title: '条目' }] },
+    };
+    app.app.recipe.push(bookNode);
+    assert.equal((await commit(env, appPath, app)).status, 200);
+    const library = structuredClone(example.documents['genesis-node-library']);
+    library.items['node-a'].node = bookNode;
+    assert.equal((await commit(env, documentPath('genesis-node-library'), library)).status, 200);
+    const variant = structuredClone(example.thread);
+    variant.scope = { kind: 'group', owner: ' 群/组' + '群'.repeat(260), chat: ' 跑团/历史' + '聊'.repeat(260) + ' ' };
+    const source = { ...example.favorite.source, chatKey: 'Fate/Zero::2026/12/10', threadId: variant.thread.id };
+    variant.thread.messages[0].favoriteSource = source;
+    assert.equal((await commit(env, threadPath(variant), variant)).status, 200);
+    const variantIndex = recordPath('genesis-thread-index', genesisThreadRecordId(variant.scope, variant.appId));
+    assert.deepEqual((await read(env, variantIndex)).data.data.payload.scope, variant.scope);
+    const favorite = { ...example.favorite, source };
+    const favoritePath = recordPath('genesis-favorites', genesisAssetRecordId(favorite.id));
+    assert.equal((await commit(env, favoritePath, favorite)).status, 200);
+    const catalog = { ...example.documents['genesis-catalog'], favoriteSummaries: [{
+        id: favorite.id, title: favorite.title, preview: '片段', notePreview: '备注', source,
+        presentation: favorite.presentation, createdAt: 1, updatedAt: 1,
+    }] };
+    assert.equal((await commit(env, documentPath('genesis-catalog'), catalog)).status, 200);
+    assert.equal(code(await commit(env, favoritePath, { ...favorite, source: { ...source, chatKey: 'Bad\nkey' } }, 1)), 'RECORD_INVALID');
+    const invalid = structuredClone(variant);
+    invalid.scope.chat = 'a'.repeat(513);
+    assert.equal(code(await commit(env, threadPath(invalid), invalid)), 'RECORD_INVALID');
+});
+
+test('Genesis App deletion atomically releases its threads across scopes while retaining another App’s shared image', async t => {
+    const env = await fixture(t);
+    const { mediaRef } = (await env.upload('blue')).data.data;
+    const soloRef = (await env.upload('orange')).data.data.mediaRef;
+    const otherApp = { ...example.app, app: { ...example.app.app, id: 'app-b' } };
+    const otherPath = recordPath('genesis-apps', genesisAssetRecordId(otherApp.app.id));
+    assert.equal((await commit(env, appPath, example.app)).status, 200);
+    assert.equal((await commit(env, otherPath, otherApp)).status, 200);
+    const base = attach(structuredClone(example.thread), mediaRef);
+    const group = attach({
+        ...structuredClone(example.thread), scope: { kind: 'group', owner: 'room-b', chat: 'group-b' },
+    }, soloRef);
+    const sibling = { ...structuredClone(base), appId: otherApp.app.id };
+    for (const data of [base, group, sibling]) assert.equal((await commit(env, threadPath(data), data)).status, 200);
+    const groupIndex = recordPath('genesis-thread-index', genesisThreadRecordId(group.scope, group.appId));
+    assert.equal((await read(env, groupIndex)).data.data.payload.threads.length, 1);
+    const db = new DatabaseSync(env.recordsFile);
+    t.after(() => db.close());
+    db.exec(`CREATE TRIGGER fixture_ignore_app_delete BEFORE UPDATE ON records
+        WHEN OLD.consumer = 'genesis-apps' AND NEW.deleted=1 BEGIN SELECT RAISE(ABORT, 'fixture app delete abort'); END`);
+    assert.equal((await erase(env, appPath, 1)).status, 503);
+    assert.equal((await read(env, appPath)).data.data.status, 'active');
+    assert.equal((await read(env, threadPath(group))).data.data.status, 'active');
+    assert.equal(code(await env.json(mediaPath(soloRef.assetId), { method: 'DELETE' })), 'MEDIA_REFERENCED');
+    db.exec('DROP TRIGGER fixture_ignore_app_delete');
+    assert.equal((await erase(env, appPath, 1)).data.data.status, 'deleted');
+    assert.equal((await read(env, appPath)).data.data.status, 'deleted');
+    for (const data of [base, group]) {
+        assert.equal((await read(env, threadPath(data))).data.data.status, 'deleted');
+        assert.equal(code(await commit(env, threadPath(data), data, 1)), 'REVISION_CONFLICT');
+    }
+    assert.equal((await read(env, indexPath)).data.data.status, 'missing');
+    assert.equal((await read(env, groupIndex)).data.data.status, 'missing');
+    assert.equal((await read(env, threadPath(sibling))).data.data.status, 'active');
+    assert.equal(code(await env.json(mediaPath(mediaRef.assetId), { method: 'DELETE' })), 'MEDIA_REFERENCED');
+    assert.equal((await env.request(mediaPath(soloRef.assetId) + '/original')).status, 200);
+    assert.equal((await env.json(mediaPath(soloRef.assetId), { method: 'DELETE' })).status, 200);
+    const late = { ...structuredClone(base), thread: { ...base.thread, id: 'late-thread' } };
+    assert.equal(code(await commit(env, threadPath(late), late)), 'RECORD_TRANSITION_INVALID');
+});
+
+test('Genesis restores an older candidate’s missing directory and completes its already-confirmed App deletion', async t => {
+    const env = await fixture(t);
+    const { mediaRef } = (await env.upload('purple')).data.data;
+    const obsoleteApp = { ...example.app, app: { ...example.app.app, id: 'obsolete-app' } };
+    const obsoleteId = genesisAssetRecordId(obsoleteApp.app.id);
+    await commit(env, appPath, example.app);
+    await commit(env, recordPath('genesis-apps', obsoleteId), obsoleteApp);
+    await commit(env, threadPath(), example.thread);
+    const orphan = { ...attach(structuredClone(example.thread), mediaRef), appId: obsoleteApp.app.id };
+    assert.equal((await commit(env, threadPath(orphan), orphan)).status, 200);
+    const db = new DatabaseSync(env.recordsFile);
+    t.after(() => db.close());
+    const staleIndex = genesisThreadRecordId(example.index.scope, example.index.appId);
+    db.exec('DROP TABLE genesis_thread_directory');
+    db.prepare(`INSERT INTO records(consumer,record_id,schema_version,revision,deleted,created_at,updated_at,payload,storage_bytes)
+        VALUES('genesis-thread-index',?,1,2,1,1,2,NULL,320)`).run(staleIndex);
+    const charge = db.prepare("SELECT storage_bytes FROM records WHERE consumer='genesis-apps' AND record_id=?").get(obsoleteId).storage_bytes;
+    db.prepare("UPDATE records SET deleted=1,payload=NULL,revision=2,storage_bytes=320 WHERE consumer='genesis-apps' AND record_id=?").run(obsoleteId);
+    db.prepare("UPDATE collections SET records=records-1,tombstones=tombstones+1,bytes=bytes-? WHERE consumer='genesis-apps'").run(charge - 320);
+    assert.equal((await env.status('alice')).modules.find(item => item.id === 'account-records').state, 'ready');
+    assert.equal((await read(env, threadPath(orphan))).data.data.status, 'deleted');
+    assert.deepEqual((await read(env, indexPath)).data.data.payload, example.index);
+    assert.equal((await env.json(mediaPath(mediaRef.assetId), { method: 'DELETE' })).status, 200);
+});
+
+test('Genesis enforces the scope cap in the thread transaction and rolls back the rejected media binding', async t => {
+    const env = await fixture(t);
+    await commit(env, appPath, example.app);
+    const thread = structuredClone(example.thread);
+    for (let i = 0; i < 50; i++) {
+        thread.thread.id = 'thread-' + i;
+        assert.equal((await commit(env, threadPath(thread), thread)).status, 200);
+    }
+    const { mediaRef } = (await env.upload('green')).data.data;
+    const overflow = attach(structuredClone(example.thread), mediaRef);
+    assert.equal(code(await commit(env, threadPath(overflow), overflow)), 'RECORD_COLLECTION_FULL');
+    assert.equal((await read(env, threadPath(overflow))).data.data.status, 'missing');
+    assert.equal((await read(env, indexPath)).data.data.payload.threads.length, 50);
+    assert.equal((await env.json(mediaPath(mediaRef.assetId), { method: 'DELETE' })).status, 200);
 });

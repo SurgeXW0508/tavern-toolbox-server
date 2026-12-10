@@ -1,6 +1,7 @@
 import { fail } from '../account-records/validation.js';
 import { MediaFailure } from '../media/validation.js';
-import { GENESIS_ASSET_ID, GENESIS_THREADS, MAX_THREAD_ATTACHMENTS } from './consumers.js';
+import { GENESIS_APPS, GENESIS_ASSET_ID, GENESIS_THREAD_INDEX, GENESIS_THREADS, MAX_THREAD_ATTACHMENTS } from './consumers.js';
+import { backfillDirectory, directoryNeedsBackfill, listOwnedThreadIds, readThreadIndex, recordSummary } from './thread-directory.js';
 
 export const GENESIS_MEDIA_CONTEXT = 'genesis-context-v1';
 const MAX_REFERENCES = 32768;
@@ -109,6 +110,21 @@ function enumerate(db) {
     return result;
 }
 
+function clearThreads(db, rows) {
+    if (tablesPresent(db) !== 2) fail('RECORD_STORE_UNAVAILABLE');
+    const lookup = db.prepare('SELECT revision, ref_count FROM genesis_media_threads WHERE thread_id=?');
+    const removeRefs = db.prepare('DELETE FROM genesis_media_refs WHERE thread_id=?');
+    const removeThread = db.prepare('DELETE FROM genesis_media_threads WHERE thread_id=?');
+    for (const row of rows) {
+        const projected = lookup.get(row.record_id);
+        if (projected?.revision !== row.revision || removeRefs.run(row.record_id).changes !== projected.ref_count) {
+            fail('RECORD_STORE_UNAVAILABLE');
+        }
+        removeThread.run(row.record_id);
+        recordSummary(db, row.record_id);
+    }
+}
+
 export function createGenesisMediaProjection(media, coordinate) {
     async function checkAsset(operation, context, id) {
         try {
@@ -122,7 +138,9 @@ export function createGenesisMediaProjection(media, coordinate) {
         }
     }
     return {
-        consumerId: GENESIS_THREADS, readRefs, collect, write, enumerate,
+        consumerId: GENESIS_THREADS, ownerConsumerId: GENESIS_APPS, indexConsumerId: GENESIS_THREAD_INDEX,
+        readRefs, collect, write, enumerate, clearThreads, coordinate,
+        backfillDirectory, directoryNeedsBackfill, listOwnedThreadIds, readThreadIndex, recordSummary,
         async withChange(context, before, after, commit) {
             const oldKeys = new Set(before.map(refKey));
             const changed = before.length !== after.length || after.some(ref => !oldKeys.has(refKey(ref)));

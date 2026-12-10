@@ -25,6 +25,8 @@ Formal baseline: **Server v0.17.0 / Frontend v0.63.0 / Protocol 1.0**.
 
 Genesis passes the existing per-user Reference Coordinator into the trusted record projection. New asset IDs are health-checked outside the coordinator, then checked for existence under it. The record revision is checked again inside the write transaction. A text-only edit updates the projection revision without entering the media lock. Thread CAS, tombstones, quota counters and projection updates share a synchronous SQLite transaction. Additive projection tables are initialized on first use and leave `PRAGMA user_version` at 2. A future Genesis thread consumer migration must explicitly maintain the projection.
 
+The Genesis thread directory is updated by that same transaction and read by exact scope. The App's revision-checked delete uses indexed ownership to tombstone its threads across scopes and drop the image references atomically. No image file is removed. The directory is backfilled once when an older candidate is first opened, including recovered unindexed threads and release of references from App deletions already confirmed by a tombstone. Account SQLite stays at schema 2.
+
 Governance reads metadata and the bounded projection, including a revision and reference count check for each active thread. A missing or incomplete projection fails closed for hard deletion. When rolling back a deployment that already holds Genesis media references, keep a Server that understands the Genesis projection or restore a stopped, consistent pre-Genesis backup covering both the account stores and media. Older releases cannot protect Genesis references during cleanup.
 
 ## Concrete growth & scalability boundaries

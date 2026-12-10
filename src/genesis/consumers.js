@@ -18,6 +18,8 @@ const oneOf = (...choices) => value => choices.includes(value);
 const nullable = check => value => value === null || check(value);
 const id = value => text(value, 240, 1) && value.trim() === value
     && !unsafeKeys.has(value) && value !== '.' && value !== '..' && !/[\x00-\x1f\x7f/\\]/u.test(value);
+// Host identities are opaque text. Only the derived record ID enters storage keys.
+const hostIdentity = value => text(value, 512, 1) && Boolean(value.trim()) && !/[\x00-\x1f\x7f]/u.test(value);
 const same = items => new Set(items).size === items.length;
 const list = (check, max, min = 0) => value => Array.isArray(value) && value.length <= max
     && value.length >= min && value.every(check);
@@ -56,9 +58,9 @@ function carrierOptions(value, source) {
         case 'worldbook':
             return shape(value, {
                 mode: oneOf('off', 'matched', 'active', 'bound', 'selected'),
-                selectedBooks: list(id, 4096),
+                selectedBooks: list(hostIdentity, 4096),
                 selectedEntries: list(row => shape(row, {
-                    book: id, uid: item => Number.isFinite(item) || id(item), title: str(1024),
+                    book: hostIdentity, uid: item => Number.isFinite(item) || hostIdentity(item), title: str(1024),
                 }), 8192),
             }, extensions);
         case 'chat-history':
@@ -141,7 +143,7 @@ function nodeLibrary(value) {
 }
 
 const favoriteSource = value => shape(value, {
-    chatKey: nullable(id), appId: nullable(id), appName: str(60), threadId: nullable(id), threadTitle: str(60),
+    chatKey: nullable(hostIdentity), appId: nullable(id), appName: str(60), threadId: nullable(id), threadTitle: str(60),
     messageId: nullable(id), versionId: nullable(id),
 });
 const favoritePresentation = value => shape(value, { icon, accent, cardTheme: id });
@@ -150,13 +152,20 @@ const favorite = value => shape(value, {
     source: favoriteSource, presentation: favoritePresentation, ...dates,
 }, extensions) && chronological(value);
 const appCard = { name: title(60), description: str(240), icon, accent };
+const recipeSummary = {
+    nodeCount: value => integer(value, 1) && value <= 1024,
+    outputMode: oneOf('text', 'markdown', 'card', 'ai-html'),
+};
 const appSummary = value => shape(value, {
     id, ...appCard, runtimeMode, connectionId, imageInput, importBackup: bool, ...dates,
-}) && chronological(value);
-const templateSummary = value => shape(value, { id, ...appCard, ...dates }) && chronological(value);
+}, recipeSummary) && chronological(value);
+const templateSummary = value => shape(value, { id, ...appCard, ...dates }, recipeSummary) && chronological(value);
+const favoriteSummarySource = value => shape(value, { appId: nullable(id), appName: str(60), threadTitle: str(60) }, {
+    chatKey: nullable(hostIdentity), threadId: nullable(id), messageId: nullable(id), versionId: nullable(id),
+});
 const favoriteSummary = value => shape(value, {
-    id, title: title(80), preview: str(160), source: favoriteSource, presentation: favoritePresentation, ...dates,
-}) && chronological(value);
+    id, title: title(80), preview: str(160), source: favoriteSummarySource, presentation: favoritePresentation, ...dates,
+}, { notePreview: str(120) }) && chronological(value);
 const catalog = value => shape(value, {
     appSummaries: entries(appSummary, 500),
     templateSummaries: entries(templateSummary, 500),
@@ -165,7 +174,7 @@ const catalog = value => shape(value, {
 
 const scope = value => value?.kind === 'global'
     ? shape(value, { kind: oneOf('global') })
-    : shape(value, { kind: oneOf('character', 'group'), owner: id, chat: id });
+    : shape(value, { kind: oneOf('character', 'group'), owner: hostIdentity, chat: hostIdentity });
 export const genesisAssetRecordId = value => digest(value);
 function digest(value) { return createHash('sha256').update(JSON.stringify(value)).digest('hex'); }
 export function genesisThreadRecordId(identity, appId, threadId) {
@@ -175,8 +184,8 @@ export function genesisThreadRecordId(identity, appId, threadId) {
 }
 
 export const GENESIS_THREADS = 'genesis-threads';
-const appConsumer = 'genesis-apps';
-const indexConsumer = 'genesis-thread-index';
+export const GENESIS_APPS = 'genesis-apps';
+export const GENESIS_THREAD_INDEX = 'genesis-thread-index';
 export const MAX_THREAD_ATTACHMENTS = 256;
 const mediaRef = value => shape(value, {
     provider: oneOf('server'), assetId: field => typeof field === 'string' && GENESIS_ASSET_ID.test(field),
@@ -201,21 +210,8 @@ const threadSummary = value => shape(value, {
 
 function verifyThreadTarget(value, target, threadId) {
     if (genesisThreadRecordId(value.scope, value.appId, threadId) !== target.recordId) fail('RECORD_TRANSITION_INVALID');
-    const appRecord = target.readRecord(genesisAssetRecordId(value.appId), appConsumer);
+    const appRecord = target.readRecord(genesisAssetRecordId(value.appId), GENESIS_APPS);
     if (appRecord?.app?.id !== value.appId) fail('RECORD_TRANSITION_INVALID');
-}
-
-function indexTransition(previous, value, target) {
-    verifyThreadTarget(value, target);
-    const saved = new Set(previous?.threads.map(item => item.id));
-    for (const item of value.threads) {
-        if (saved.has(item.id)) continue;
-        const key = genesisThreadRecordId(value.scope, value.appId, item.id);
-        const detail = target.readRecord(key, GENESIS_THREADS);
-        if (detail?.thread?.id !== item.id || detail.appId !== value.appId
-            || genesisThreadRecordId(detail.scope, detail.appId, detail.thread.id) !== key) fail('RECORD_TRANSITION_INVALID');
-    }
-    return true;
 }
 
 const document = (id, maxBytes, check) => ({
@@ -233,25 +229,21 @@ const verifyAssetTarget = select => (_previous, payload, target) => genesisAsset
 export const genesisDocumentConsumers = [
     document('genesis-runtime-profiles', MiB, profiles),
     document('genesis-node-library', 2 * MiB, nodeLibrary),
-    document('genesis-catalog', MiB, catalog),
+    document('genesis-catalog', 2 * MiB, catalog),
 ];
 
 export const genesisRecordConsumers = [
-    record(appConsumer, 512 * KiB, 500, 64 * MiB, value => shape(value, { app, quickCommands }), verifyAssetTarget(value => value.app.id)),
+    record(GENESIS_APPS, 512 * KiB, 500, 64 * MiB, value => shape(value, { app, quickCommands }), verifyAssetTarget(value => value.app.id)),
     record('genesis-templates', 512 * KiB, 500, 64 * MiB, value => shape(value, {
         id, app: value => app(value) && value.connectionId === null, ...dates,
     }, { quickCommands }) && chronological(value), verifyAssetTarget(value => value.id)),
     record('genesis-favorites', 512 * KiB, 2000, 128 * MiB, favorite, verifyAssetTarget(value => value.id)),
-    record(indexConsumer, 64 * KiB, 5000, 64 * MiB, value => shape(value, {
+    { ...record(GENESIS_THREAD_INDEX, 64 * KiB, 5000, 64 * MiB, value => shape(value, {
         scope, appId: id, threads: entries(threadSummary, 50),
-    }), indexTransition),
+    }, { hasMore: bool })), deletable: false },
     record(GENESIS_THREADS, 2 * MiB, 15000, 256 * MiB, value => shape(value, { scope, appId: id, thread }),
         (_previous, value, target) => {
             verifyThreadTarget(value, target, value.thread.id);
             return true;
-        }, (previous, target) => {
-            const key = genesisThreadRecordId(previous.scope, previous.appId);
-            const index = target.readRecord(key, indexConsumer);
-            return !index?.threads.some(item => item.id === previous.thread.id);
         }),
 ];
