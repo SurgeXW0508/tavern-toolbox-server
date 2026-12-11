@@ -5,6 +5,7 @@ export { RecordFailure };
 
 export const MAX_PAGE_SIZE = 100;
 const MIGRATION_NEEDED = Symbol('MIGRATION_NEEDED');
+const DIRECTORY_NEEDED = Symbol('DIRECTORY_NEEDED');
 const metadataColumns = 'record_id, schema_version, revision, deleted, created_at, updated_at';
 const metadata = r => ({ recordId: r.record_id, schemaVersion: r.schema_version, revision: r.revision,
     deleted: Boolean(r.deleted), createdAt: r.created_at, updatedAt: r.updated_at });
@@ -33,8 +34,11 @@ function migrationChain(consumer, fromVersion) {
     return steps;
 }
 
-export function createAccountRecords(config, { consumers = [], now = () => Date.now() } = {}) {
+export function createAccountRecords(config, { consumers = [], now = () => Date.now(), projection = null } = {}) {
     const registered = registerConsumers(consumers), cursorSecret = randomBytes(32);
+    if (projection && (!registered.has(projection.consumerId) || registered.get(projection.consumerId).migrations?.length)) {
+        throw TypeError('Invalid record projection');
+    }
     let DatabaseSync, stopped = false;
     const consumerFor = (id, version) => {
         const c = registered.get(id);
@@ -161,15 +165,76 @@ export function createAccountRecords(config, { consumers = [], now = () => Date.
             return p;
         } catch { fail('RECORD_CURSOR_INVALID'); }
     };
+    function tombstoneRows(db, c, rows, timestamp) {
+        if (!rows.length) return;
+        const usage = db.prepare('SELECT records,tombstones,bytes FROM collections WHERE consumer=?').get(c.id);
+        if (!usage || usage.records < rows.length) fail('RECORD_DATA_INVALID');
+        const count = usage.records - rows.length;
+        let tombstones = usage.tombstones + rows.length, bytes = usage.bytes;
+        const remove = db.prepare('UPDATE records SET deleted=1,payload=NULL,revision=revision+1,updated_at=?,storage_bytes=? WHERE consumer=? AND record_id=?');
+        for (const row of rows) {
+            if (row.schema_version !== c.schemaVersion || !integer(row.revision, 1) || row.revision >= Number.MAX_SAFE_INTEGER) {
+                fail('RECORD_DATA_INVALID');
+            }
+            const charge = 256 + Buffer.byteLength(row.record_id, 'utf8');
+            bytes += charge - row.storage_bytes;
+            remove.run(Math.max(timestamp, row.created_at), charge, c.id, row.record_id);
+        }
+        if (tombstones > c.maxTombstones) {
+            const needed = tombstones - c.maxTombstones;
+            const cutoff = timestamp - c.tombstoneRetentionMs;
+            const expired = db.prepare(
+                'SELECT seq,storage_bytes FROM records WHERE consumer=? AND deleted=1 AND updated_at<=? ORDER BY updated_at ASC,seq ASC LIMIT ?'
+            ).all(c.id, cutoff, needed);
+            if (expired.length < needed) fail('RECORD_COLLECTION_FULL');
+            const prune = db.prepare('DELETE FROM records WHERE seq=?');
+            for (const old of expired) {
+                prune.run(old.seq);
+                tombstones -= 1;
+                bytes -= old.storage_bytes;
+            }
+        }
+        if (!integer(count) || !integer(tombstones) || !integer(bytes) || bytes > c.maxStorageBytes) fail('RECORD_DATA_INVALID');
+        db.prepare('UPDATE collections SET records=?,tombstones=?,bytes=? WHERE consumer=?').run(count, tombstones, bytes, c.id);
+    }
+
+    function discardProjectedThreads(db, ids, timestamp) {
+        if (!ids.length) return;
+        const load = db.prepare(
+            'SELECT record_id, schema_version, revision, created_at, storage_bytes FROM records WHERE consumer=? AND record_id=? AND deleted=0',
+        );
+        const rows = ids.map(id => {
+            const row = load.get(projection.consumerId, id);
+            if (!row) fail('RECORD_DATA_INVALID');
+            return row;
+        });
+        projection.clearThreads(db, rows);
+        tombstoneRows(db, consumerFor(projection.consumerId), rows, timestamp);
+    }
+
+    const ensureDirectory = (db, timestamp) =>
+        projection.backfillDirectory(db, ids => discardProjectedThreads(db, ids, timestamp));
+
+    function useDirectory(context, work) {
+        return use(context, db => projection.directoryNeedsBackfill(db) ? DIRECTORY_NEEDED : work(db))
+            .then(result => result !== DIRECTORY_NEEDED ? result : projection.coordinate(context, () => use(context, db => {
+                ensureDirectory(db, now());
+                return work(db);
+            }, true)));
+    }
+
     function mutate(context, consumerId, id, body, deletion) {
         identity(id);
         if (!exact(body, deletion ? ['schemaVersion', 'expectedRevision'] : ['schemaVersion', 'expectedRevision', 'payload'])
             || !integer(body.expectedRevision)) fail('INVALID_REQUEST');
         const c = consumerFor(consumerId, body.schemaVersion), expected = body.expectedRevision;
+        if (projection?.indexConsumerId === c.id) fail('RECORD_READ_ONLY');
         let prepared = deletion ? null : encode(c, body.payload);
-        return use(context, db => {
+        const removesOwner = deletion && projection?.ownerConsumerId === c.id;
+        const projected = projection?.consumerId === c.id;
+        function checkedRow(db) {
             if (deletion && !c.deletable) fail('RECORD_DELETE_FORBIDDEN');
-            const row = db.prepare('SELECT schema_version,revision,deleted,created_at,updated_at,storage_bytes,payload FROM records WHERE consumer=? AND record_id=?')
+            const row = db.prepare('SELECT record_id,schema_version,revision,deleted,created_at,updated_at,storage_bytes,payload FROM records WHERE consumer=? AND record_id=?')
                 .get(c.id, id);
             if (row && row.schema_version !== c.schemaVersion) {
                 const chain = migrationChain(c, row.schema_version);
@@ -183,7 +248,12 @@ export function createAccountRecords(config, { consumers = [], now = () => Date.
             if (row && row.schema_version !== c.schemaVersion) fail('RECORD_SCHEMA_INCOMPATIBLE');
             if (deletion && !row) fail('RECORD_NOT_FOUND');
             if (expected >= Number.MAX_SAFE_INTEGER) fail('RECORD_DATA_INVALID');
+            return row;
+        }
+        const commit = (before = [], after = []) => use(context, db => {
+            const row = checkedRow(db);
             const timestamp = Math.max(now(), row?.created_at || 0);
+            if (projected) ensureDirectory(db, timestamp);
             const buildMeta = () => ({
                 now: timestamp,
                 recordId: id,
@@ -222,33 +292,15 @@ export function createAccountRecords(config, { consumers = [], now = () => Date.
                 }
                 if (allowed === false || allowed?.then) fail('RECORD_DELETE_FORBIDDEN');
             }
-            const usage = db.prepare('SELECT records,tombstones,bytes FROM collections WHERE consumer=?').get(c.id)
-                || { records: 0, tombstones: 0, bytes: 0 };
             if (deletion) {
-                const tombstoneCharge = 256 + Buffer.byteLength(id, 'utf8');
-                const count = usage.records - 1;
-                let tombstones = usage.tombstones + 1;
-                let bytes = usage.bytes - row.storage_bytes + tombstoneCharge;
-                db.prepare('UPDATE records SET deleted=1,payload=NULL,revision=revision+1,updated_at=?,storage_bytes=? WHERE consumer=? AND record_id=?')
-                    .run(timestamp, tombstoneCharge, c.id, id);
-                if (tombstones > c.maxTombstones) {
-                    const needed = tombstones - c.maxTombstones;
-                    const cutoff = timestamp - c.tombstoneRetentionMs;
-                    const expired = db.prepare(
-                        'SELECT seq,storage_bytes FROM records WHERE consumer=? AND deleted=1 AND record_id<>? AND updated_at<=? ORDER BY updated_at ASC,seq ASC LIMIT ?'
-                    ).all(c.id, id, cutoff, needed);
-                    if (expired.length < needed) fail('RECORD_COLLECTION_FULL');
-                    const removeExpired = db.prepare('DELETE FROM records WHERE seq=?');
-                    for (const old of expired) {
-                        removeExpired.run(old.seq);
-                        tombstones -= 1;
-                        bytes -= old.storage_bytes;
-                    }
+                if (removesOwner) {
+                    ensureDirectory(db, timestamp);
+                    discardProjectedThreads(db, projection.listOwnedThreadIds(db, id), timestamp);
                 }
-                if (!integer(count) || !integer(tombstones) || !integer(bytes) || bytes > c.maxStorageBytes) fail('RECORD_DATA_INVALID');
-                db.prepare('INSERT INTO collections(consumer,records,tombstones,bytes) VALUES(?,?,?,?) ON CONFLICT(consumer) DO UPDATE SET records=excluded.records,tombstones=excluded.tombstones,bytes=excluded.bytes')
-                    .run(c.id, count, tombstones, bytes);
+                tombstoneRows(db, c, [row], timestamp);
             } else {
+                const usage = db.prepare('SELECT records,tombstones,bytes FROM collections WHERE consumer=?').get(c.id)
+                    || { records: 0, tombstones: 0, bytes: 0 };
                 const encoded = prepared.encoded;
                 const charge = 256 + Buffer.byteLength(id, 'utf8') + Buffer.byteLength(encoded, 'utf8');
                 const count = usage.records + (row ? 0 : 1);
@@ -263,22 +315,38 @@ export function createAccountRecords(config, { consumers = [], now = () => Date.
                 db.prepare('INSERT INTO collections(consumer,records,tombstones,bytes) VALUES(?,?,?,?) ON CONFLICT(consumer) DO UPDATE SET records=excluded.records,tombstones=excluded.tombstones,bytes=excluded.bytes')
                     .run(c.id, count, tombstones, bytes);
             }
+            if (projected) {
+                projection.write(db, { id, revision: expected + 1, payload: prepared?.parsed, before, after });
+                projection.recordSummary(db, id, prepared?.parsed);
+            }
             return snapshot(db, c, id, timestamp);
         }, true);
+        if (removesOwner) return projection.coordinate(context, () => commit());
+        if (!projected) return commit();
+        const after = projection.collect(prepared?.parsed);
+        return useDirectory(context, db => {
+            checkedRow(db);
+            return projection.readRefs(db, id, expected);
+        }).then(before => projection.withChange(context, before, after, () => commit(before, after)));
     }
     const advertised = [...registered.values()].map(({ validate, transition, beforeDelete, projectRead, migrations, tombstoneRetentionMs, ...c }) => c);
     return {
         consumer: id => consumerFor(id),
+        projectedReferences: context => projection ? use(context, projection.enumerate) : Promise.resolve([]),
         definition: { id: 'account-records', version: '0.1.0', dependsOn: ['core'],
             capabilities: [{ id: 'account.records', contract: { major: 1, minMinor: 0, maxMinor: 0 },
                 operations: ['list', 'read', 'commit', 'delete'].map(id => ({ id, available: true })),
                 operationAvailability: () => Object.fromEntries(['commit', 'delete'].map(id => [id, {
                     available: config.policy.core.allowedOrigins.length > 0, reasonCode: 'ORIGIN_POLICY_MISSING' }])),
                 constraints: { scope: 'st-user', updates: 'record-revision-cas', contextBound: true,
-                    maxPageSize: MAX_PAGE_SIZE, defaultPageSize: 50, consumers: advertised } }],
+                    maxPageSize: MAX_PAGE_SIZE, defaultPageSize: 50, consumers: advertised,
+                    ...(projection ? { exactReadOnlyConsumers: [projection.indexConsumerId] } : {}) } }],
             initialize: async () => { ({ DatabaseSync } = await import('node:sqlite')); },
             health: async context => {
-                try { if (registered.size) await use(context, () => null); else if (stopped || !DatabaseSync) fail('RECORD_STORE_UNAVAILABLE');
+                try {
+                    if (projection) await useDirectory(context, () => null);
+                    else if (registered.size) await use(context, () => null);
+                    else if (stopped || !DatabaseSync) fail('RECORD_STORE_UNAVAILABLE');
                     return { state: 'ready', reasonCode: null }; }
                 catch { return { state: 'unavailable', reasonCode: 'RECORD_STORE_UNAVAILABLE' }; }
             },
@@ -286,6 +354,7 @@ export function createAccountRecords(config, { consumers = [], now = () => Date.
         },
         list(context, consumerId, { limit = 50, cursor: continuation = null } = {}) {
             const c = consumerFor(consumerId);
+            if (projection?.indexConsumerId === c.id) fail('RECORD_READ_ONLY');
             if (!integer(limit, 1) || limit > MAX_PAGE_SIZE || !context?.contextId) fail('INVALID_REQUEST');
             const p = continuation === null ? null : parseCursor(continuation, context, c.id);
             return use(context, db => {
@@ -301,6 +370,7 @@ export function createAccountRecords(config, { consumers = [], now = () => Date.
         read(context, consumerId, id, version) {
             identity(id);
             const c = consumerFor(consumerId, version);
+            if (projection?.indexConsumerId === c.id) return useDirectory(context, db => projection.readThreadIndex(db, c, id));
             return use(context, db => {
                 const row = db.prepare('SELECT schema_version FROM records WHERE consumer=? AND record_id=?').get(c.id, id);
                 if (!row || row.schema_version === c.schemaVersion) return snapshot(db, c, id);

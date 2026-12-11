@@ -1,6 +1,6 @@
 # Tavern Toolbox Server
 
-Current formal baseline is **Server v0.17.0 / Frontend v0.63.0 / Protocol 1.0**.
+Current formal baseline is **Server v0.18.0 / Frontend v0.64.0 / Protocol 1.0**.
 
 Architecture, scalability constraints and development rules: [Engineering](docs/ENGINEERING.md). Public wire contracts: [Protocol](protocol/README.md). Domain & security guides: [Business](docs/BUSINESS-COLLECTION.md), [Media & Governance](docs/MEDIA-FOUNDATION.md), [Worldbook](docs/WORLDBOOK.md), [Video](docs/VIDEO.md), [Privacy & Security](docs/PRIVACY-AND-SECURITY.md).
 
@@ -8,22 +8,23 @@ All durable per-ST-user data lives under `<ST user root>/tavern-toolbox-server/`
 
 ## Release notes
 
-Server **v0.17.0**, paired with Frontend **v0.63.0** — Worldbook Runtime & Migration Hardening and Single-User Remote Image Routing Upgrades. Protocol **1.0** and all SQLite schemas are unchanged.
+Server **v0.18.0**, paired with Frontend **v0.64.0** — Genesis Workshop Account Storage, Derived Thread Directory & Protected Media References. Protocol **1.0** and all SQLite schemas are unchanged.
 
-- **Worldbook Runtime, Merge Migration & Continuity Verification (`worldbook.core`)**:
-  - Advertises `runtimeMissingBooks` and `globalSourceMigrate`; accepts `missingBooks` on `POST /v1/worldbook/runtime` so unmounted/missing ST worldbooks are separated from read failures without falsely detaching materials or blocking healthy books in `enablePlan`.
-  - Scopes `unknownBooks` checks in candidate sessions and `preset-capture` to the targeted columns/books so one unreadable book does not fail unrelated healthy columns.
-  - Supports global `source-migrate` merging into an already-tracked target source without collision while preserving legacy `source-rebind` collision guards; transitions migrated/rebound bindings to `detached` with `repair_pending = 1` and requires matching `entry_title` on `bindingObserve` before auto-revival to guard against reused UIDs.
-- **Single-User Remote Image Quotas, Padded Bitmaps & AVIF Preview / Import Negotiation (`network.remoteFetch` / `media.assets` / `localization.characters`)**:
-  - Raises default single-user `network.remoteFetch` limits to `perUserConcurrency: 6` (ceiling `16`), `globalConcurrency: 12` (ceiling `32`), and `requestsPerMinute: 180` (ceiling `600`).
-  - Tolerates trailing padding bytes on JPEG (`0xFFD9` EOI), PNG (`IHDR`), WebP (odd-byte RIFF chunk), and GIF (trailing whitespace/null padding before `0x3B`), and accepts `image/avif` (`ftyp` brand `avif`/`avis`) for remote preview (`POST /v1/network/fetch`).
-  - Separates preview from media ingestion: `media.remoteImport` (used by Media Center remote import and `localization.characters`) negotiates ingestible `image/jpeg`, `image/png`, `image/webp`, and `image/gif` via `Accept` and fails closed with `415 UNSUPPORTED_MEDIA_TYPE` if upstream still serves raw AVIF.
-- **Upgrade & backup order**: stop SillyTavern and take a consistent backup of `<ST user root>/tavern-toolbox-server/` before upgrading **Server v0.17.0 first, then Frontend v0.63.0**, and refreshing all open clients. All existing SQLite store schemas (`worldbook-v1` schema 4, `account-documents-v1` schema 1, `account-records-v1` schema 2) and Protocol 1.0 remain unchanged; never delete `account-documents-v1`, `account-records-v1`, or `worldbook-v1` when rolling back code.
-- **Verification scope**: covered by Server unit/SQLite/HTTP suites (`test/config.test.js`, `test/network.test.js`, `test/media.test.js`, `test/worldbook-features.test.js`, `test/worldbook-http.test.js`, `test/worldbook-reconcile.test.js`), paired Frontend HTTP/SQLite integration (`tests/worldbook-controller-http.paired.js`, `tests/remote-image-http.paired.js`), all-ref privacy audit, syntax check and Ubuntu CI. Real-device NAS/host smoke items are tracked honestly in Frontend `HANDOFF.md` / `TESTING.md`.
+- **Genesis Account Documents (`account.documents`, 14 consumers total)**:
+  - Registers `genesis-runtime-profiles` (`1 MiB`, up to 30 v2 profiles), `genesis-node-library` (`2 MiB`, full validated order/set/category graph), and `genesis-catalog` (`2 MiB`, display-ordered summaries with `nodeCount`, `outputMode`, `notePreview` and compact favorite provenance).
+- **Genesis Account Records & Derived Thread Directory (`account.records`, 29 consumers total)**:
+  - Registers deletable `genesis-apps` (`512 KiB / 500 / 64 MiB`), `genesis-templates` (`512 KiB / 500 / 64 MiB`), `genesis-favorites` (`512 KiB / 2,000 / 128 MiB`), `genesis-threads` (`2 MiB / 15,000 / 256 MiB`), and exact read-only derived `genesis-thread-index` (`64 KiB / 5,000 scopes`, up to 50 newest active threads per scope, rejecting list/commit/delete with `RECORD_READ_ONLY`).
+  - Preserves exact host strings (including slashes and leading/trailing spaces) for scope `owner`/`chat`, worldbook names and favorite provenance `chatKey` without path use; enforces monotonic message timestamps and live-App ownership for new thread commits.
+  - Deleting an App via its revision CAS atomically tombstones all of its threads across scopes and clears their media references in the same transaction while retaining archived templates/favorites, image files and other Apps' references.
+- **Genesis Media Reference Protection (`media.assets` / `media.governance`)**:
+  - Tracks per-thread Genesis image references (`≤256` per thread, `≤32,768` per account) inside the thread transaction, fails closed (`RECORD_MEDIA_UNAVAILABLE`) on absent/unhealthy new originals while allowing edits/detach on existing broken references, and exposes references to Media Center governance under the per-user coordinator.
+  - Advertises `media.assets.constraints.genesisContext` (`genesis-context-v1`) so scoped local media imports and Original/Thumbnail reads enforce exact `X-TTB-Context` + `X-TTB-Protocol: 1.0`.
+- **Upgrade & backup order**: stop SillyTavern and take a consistent backup of `<ST user root>/tavern-toolbox-server/` before upgrading **Server v0.18.0 first, then Frontend v0.64.0**, and refreshing all open clients. All existing SQLite store schemas (`account-documents-v1` schema 1, `account-records-v1` schema 2, `worldbook-v1` schema 4) and Protocol 1.0 remain unchanged; never delete data directories when rolling back code.
+- **Verification scope**: covered by Server unit/SQLite/HTTP suites (`test/genesis-http.test.js`, `test/discovery-documents.test.js` and full account/media regressions), paired Frontend HTTP/SQLite integration (`tests/genesis-assets-http.paired.js`, `tests/genesis-http.paired.js`), all-ref privacy audit, syntax check and Ubuntu Node 24 CI. Real-device NAS/host smoke items are tracked honestly in Frontend `HANDOFF.md` / `TESTING.md`.
 
-## Previous release v0.16.0 — Preset Workbench Account Consumers
+## Previous release v0.17.0 — Worldbook Runtime & Migration Hardening and Remote Image Routing Upgrades
 
-Server **v0.16.0**, paired with Frontend **v0.62.0** — registered Preset Workbench Account Documents (`preset-workspace`, `preset-identity`) and deletable Account Records (`preset-favorites`, `preset-switch-plans`) with strict referential integrity, `sameAsPrompt` deduplication, recursive safe-JSON guards, and Protocol 1.0 unchanged. Historical release notes for earlier releases (`v0.2.0`–`v0.15.0`) remain preserved in Git tags and GitHub Releases.
+Server **v0.17.0**, paired with Frontend **v0.63.0–v0.63.1** — upgraded `worldbook.core` (`runtimeMissingBooks`, scoped `unknownBooks`, global `source-migrate` merge with `repair_pending` + `entry_title` revival checks) and `network.remoteFetch` / `media.assets` (single-user quotas `6/12/180`, padded bitmaps, AVIF preview with ingestible-only import negotiation), with Protocol 1.0 and SQLite schemas unchanged. Historical release notes for earlier releases (`v0.2.0`–`v0.16.0`) remain preserved in Git tags and GitHub Releases.
 
 ## Capabilities & storage overview
 
@@ -32,8 +33,8 @@ Every optional capability is negotiated under Protocol 1.0 rather than hardcoded
 | Domain | Capabilities | Per-user storage (`<ST user root>/tavern-toolbox-server/...`) | Schema & key boundaries |
 | --- | --- | --- | --- |
 | Core & Network | `core.status`, `network.remoteFetch`, `network.policy` | Deployment config outside plugin (`tavern-toolbox-server.config.json`) | Trusted Origin + session CSRF; allowlist-only public unicast; OS-owned process lock for allowlist mutations |
-| Account Documents | `account.documents` (11 consumers: Outfit, Discovery ×2, Oracle ×6, Preset Workbench ×2) | `account-documents-v1/documents.sqlite` (0700/0600) | SQLite schema 1; per-consumer schema migrations + `reconcileCommit`; independent revision CAS |
-| Account Records | `account.records` (24 consumers: Advisor ×5, Diagnosis ×3, Correction ×4, Lorebook ×7, Evolution ×3, Preset Workbench ×2) | `account-records-v1/records.sqlite` (0700/0600) | SQLite schema 2; per-record revision CAS, signed keyset pagination, versioned tombstones, on-demand migrations |
+| Account Documents | `account.documents` (14 consumers: Outfit, Discovery ×2, Oracle ×6, Preset Workbench ×2, Genesis ×3) | `account-documents-v1/documents.sqlite` (0700/0600) | SQLite schema 1; per-consumer schema migrations + `reconcileCommit`; independent revision CAS |
+| Account Records | `account.records` (29 consumers: Oracle ×22, Preset Workbench ×2, Genesis ×5) | `account-records-v1/records.sqlite` (0700/0600) | SQLite schema 2; per-record CAS, pagination, tombstones, Genesis image reference projection |
 | AI Connections | `ai.connections` | `ai-connections-v1/connections.sqlite` (0700/0600) | Config/credential store only (no model proxy); list exposes `hasKey`, never API key; up to 64 profiles |
 | Business & Outfit | `business.collections`, `outfit.video` | `business-v1/`, `outfit-video-v1/relations.sqlite` | Business Storage 1 / Outfit Business Schema 2 (multi-outfit); Outfit Video Schema 1 (≤6 videos/owner) |
 | Image Media & Governance | `media.assets`, `media.governance`, `localization.characters` | `media-v1/`, `localization-v1/` | Immutable Originals + SQLite metadata; reference-aware delete under per-user coordinator; no automatic GC |

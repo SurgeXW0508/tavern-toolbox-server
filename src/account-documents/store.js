@@ -9,6 +9,7 @@ import { correctionSettingsConsumer } from './oracle-correction.js';
 import { lorebookSettingsConsumer } from './oracle-lorebook.js';
 import { evolutionSettingsConsumer } from './oracle-evolution.js';
 import { presetWorkspaceConsumer, presetIdentityConsumer } from './preset-workbench.js';
+import { genesisDocumentConsumers } from '../genesis/consumers.js';
 
 export { DocumentFailure } from './validation.js';
 const fail = code => { throw new DocumentFailure(code); };
@@ -40,7 +41,13 @@ function migrationChain(consumer, fromVersion) {
 }
 
 // Trusted composition only; no client-controlled registration or storage paths.
-export function createAccountDocuments(config, { consumers = [outfitSettingsConsumer, discoverySettingsConsumer, discoveryPromptsConsumer, advisorSettingsConsumer, oraclePersonasConsumer, diagnosisSettingsConsumer, correctionSettingsConsumer, lorebookSettingsConsumer, evolutionSettingsConsumer, presetWorkspaceConsumer, presetIdentityConsumer] } = {}) {
+const defaultConsumers = [
+    outfitSettingsConsumer, discoverySettingsConsumer, discoveryPromptsConsumer, advisorSettingsConsumer,
+    oraclePersonasConsumer, diagnosisSettingsConsumer, correctionSettingsConsumer, lorebookSettingsConsumer,
+    evolutionSettingsConsumer, presetWorkspaceConsumer, presetIdentityConsumer, ...genesisDocumentConsumers,
+];
+
+export function createAccountDocuments(config, { consumers = defaultConsumers } = {}) {
     const registered = new Map(consumers.map(consumer => [consumer.id, consumer]));
     let DatabaseSync, stopped = false;
     const consumerFor = (id, version) => {

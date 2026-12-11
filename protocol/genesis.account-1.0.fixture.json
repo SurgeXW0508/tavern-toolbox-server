@@ -1,0 +1,47 @@
+{
+  "mediaScope": "genesis-context-v1",
+  "documents": {
+    "genesis-runtime-profiles": {
+      "schemaVersion": 1, "sendMode": "profile-app", "activeProfileId": "default", "updatedAt": 1,
+      "profiles": [{ "schemaVersion": 2, "id": "default", "name": "工坊人格", "nodes": [], "createdAt": 1, "updatedAt": 1 }]
+    },
+    "genesis-node-library": {
+      "schemaVersion": 2, "order": ["node-a", "set-a"], "categoryOrder": [], "categories": {},
+      "items": { "node-a": { "id": "node-a", "categoryId": "", "node": { "id": "snippet", "title": "片段", "enabled": true, "type": "text", "role": "system", "content": "写作" }, "createdAt": 1, "updatedAt": 1 } },
+      "sets": { "set-a": { "id": "set-a", "name": "套组", "categoryId": "", "members": ["node-a"] } }
+    },
+    "genesis-catalog": { "appSummaries": [], "templateSummaries": [], "favoriteSummaries": [] }
+  },
+  "app": {
+    "app": {
+      "schemaVersion": 3, "id": "app-a", "name": "写作", "description": "",
+      "icon": { "type": "text", "value": "创" }, "accent": "#123456", "connectionId": null, "runtimeMode": "inherit",
+      "imageInput": { "enabled": true }, "generation": { "maxTokens": null, "temperature": null },
+      "context": { "tokenBudget": 0 }, "output": { "mode": "markdown", "cardTheme": "default", "experimentalHtml": false },
+      "recipe": [{ "id": "compose", "type": "carrier", "title": "输入", "role": "user", "source": "current-input", "enabled": true, "options": {} }],
+      "createdAt": 1, "updatedAt": 1
+    },
+    "quickCommands": [{ "id": "command-a", "name": "生成", "content": "开始", "favorite": true }]
+  },
+  "favorite": {
+    "id": "favorite-a", "title": "独立收藏", "content": "正文", "note": "", "outputMode": "markdown",
+    "source": { "chatKey": null, "appId": "deleted-app", "appName": "旧 App", "threadId": null, "threadTitle": "", "messageId": null, "versionId": null },
+    "presentation": { "icon": { "type": "text", "value": "心" }, "accent": "#123456", "cardTheme": "default" },
+    "createdAt": 1, "updatedAt": 1
+  },
+  "thread": {
+    "scope": { "kind": "global" }, "appId": "app-a",
+    "thread": {
+      "id": "thread-a", "title": "独立创作", "autoTitle": false, "createdAt": 1, "updatedAt": 1,
+      "messages": [{
+        "id": "message-a", "role": "user", "attachments": [], "activeVersionId": "version-a", "favoriteSource": null,
+        "versions": [{ "id": "version-a", "content": "创作", "source": "edit", "createdAt": 1 }],
+        "createdAt": 1, "updatedAt": 1
+      }]
+    }
+  },
+  "index": {
+    "scope": { "kind": "global" }, "appId": "app-a",
+    "threads": [{ "id": "thread-a", "title": "独立创作", "messageCount": 1, "createdAt": 1, "updatedAt": 1 }]
+  }
+}
