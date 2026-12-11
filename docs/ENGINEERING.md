@@ -4,7 +4,7 @@ This is the cross-module engineering guide for `tavern-toolbox-server`. `README.
 
 ## Current baseline & architecture
 
-Formal baseline: **Server v0.17.0 / Frontend v0.63.0 / Protocol 1.0**.
+Formal baseline: **Server v0.18.0 / Frontend v0.64.0 / Protocol 1.0**.
 
 - **Storage schemas**: `account-documents-v1` SQLite schema 1 (14 consumers; `oracle-diagnosis-settings` consumer schema 2), `account-records-v1` SQLite schema 2 (29 consumers; `oracle-advisor-story` consumer schema 2), Business Storage 1 / Outfit Business Schema 2, Outfit Video Schema 1, Worldbook Storage Schema 4 (featureVersion 2), Video Schema 2, Audio Sources Schema 2, Audio Library Schema 1, Media Schema 1, AI Connections Schema 1.
 - **Modular monolith boundary**: Core (`src/core.js`) composes independent capability modules for one SillyTavern process and its authenticated users. Network owns transport/policy; Media and Audio own independent file/metadata stores; Business, Localization, Worldbook and Video register Reference Providers; Governance aggregates references without parsing Consumer business schemas; Account Documents/Records own generic persistence/CAS/quotas while domain files (`src/account-documents/*.js`) own strict payload schemas and transition hooks.
