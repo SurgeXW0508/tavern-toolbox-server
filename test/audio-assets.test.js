@@ -379,3 +379,15 @@ test('native Local routes require ST session, hide metadata/logs, use 206, prote
     assert.doesNotMatch(JSON.stringify(logs), /signature|music\.mp3|audio\.example|alice|bob|metadata\.sqlite|originals/);
     assert(!JSON.stringify(logs).includes(s.sourceId)); assert(!JSON.stringify(logs).includes(local.localAssetId));
 });
+
+test('expired last job cancels the idle sweep even if the next request conflicts', async t => {
+    const h = await harness(t), source = (await h.sources.create(h.alice, url)).source;
+    const set = t.mock.method(globalThis, 'setTimeout'), clear = t.mock.method(globalThis, 'clearTimeout');
+    const local = (await localize(h, source)).source;
+    const timer = set.mock.calls.find(call => call.arguments[1] === 1000)?.result;
+    assert.ok(timer);
+    const future = Date.now() + 11 * 60000;
+    t.mock.method(Date, 'now', () => future);
+    await assert.rejects(h.sources.localize(h.alice, local.sourceId, -1), { code: 'AUDIO_SOURCE_CONFLICT' });
+    assert.ok(clear.mock.calls.some(call => call.arguments[0] === timer));
+});

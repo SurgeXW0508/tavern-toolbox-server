@@ -162,7 +162,11 @@ export function createAudioSources(config, audio, { managedAssets = false } = {}
         ...(job.source ? { source: job.source } : {}) });
     let timer, due;
     function scheduleSweep() {
-        if (stopped || !jobs.size) return;
+        if (stopped || !jobs.size) {
+            clearTimeout(timer);
+            timer = null;
+            return;
+        }
         const delay = active.size ? 1000 : Math.max(1,
             Math.min(...Array.from(jobs.values(), job => job.updated + JOB_TTL)) - Date.now());
         const next = Date.now() + delay;
@@ -244,7 +248,8 @@ export function createAudioSources(config, audio, { managedAssets = false } = {}
             },
             shutdown: async () => {
                 stopped = true;
-                clearTimeout(timer); for (const job of jobs.values()) if (!terminal(job)) job.controller.abort();
+                scheduleSweep();
+                for (const job of jobs.values()) if (!terminal(job)) job.controller.abort();
                 await Promise.all([...jobs.values()].map(job => job.task).filter(Boolean));
                 await assets.close(); jobs.clear(); active.clear();
                 for (const pending of stores.values()) { try { (await pending).close(); } catch {} }

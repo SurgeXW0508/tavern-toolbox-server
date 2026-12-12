@@ -9,7 +9,7 @@ import { Writable } from 'node:stream';
 import { DatabaseSync } from 'node:sqlite';
 import { createVideo } from '../src/video/index.js';
 import { validatePolicy } from '../src/config.js';
-import { openVideo, locator } from '../src/video/roots.js';
+import { openVideo, locator, safePath } from '../src/video/roots.js';
 import { VideoDiscovery } from '../src/video/discovery.js';
 import { VideoStore } from '../src/video/store.js';
 import { byteRange, streamLocalFile } from '../src/transport/local-file-stream.js';
@@ -216,4 +216,31 @@ test('Successful directory navigation replaces its snapshot, ancestors stay reac
     await rename(path.join(h.source, 'sub'), path.join(h.source, 'moved'));
     await assert.rejects(discovery.browse(h.alice, { directoryId: back.entries.find(row => row.name === 'sub').id }), { code: 'VIDEO_SOURCE_UNAVAILABLE' });
     assert.equal(discovery.sessions.has(back.sessionId), true); assert.equal(discovery.sessions.size, 1);
+});
+
+test('Windows short aliases work only in the configured video root', { skip: process.platform !== 'win32' }, async t => {
+    const base = await mkdtemp(path.join(tmpdir(), 'ttb-video-alias-'));
+    removeAfterTests(base);
+    const long = path.join(base, 'ToolboxVideoFixture'), short = path.join(base, 'TOOLBO~1');
+    await mkdir(long);
+    try { await stat(short); } catch (error) {
+        if (error.code === 'ENOENT') return t.skip('8.3 names unavailable on fixture volume');
+        throw error;
+    }
+    const root = { path: short };
+    await writeFile(path.join(long, 'sample.mp4'), sample);
+    assert.equal(await safePath(root, '', true), short);
+    assert.deepEqual(await readFile(await safePath(root, 'sample.mp4')), sample);
+    await assert.rejects(safePath({ path: base }, 'TOOLBO~1/sample.mp4'), { code: 'VIDEO_SOURCE_UNAVAILABLE' });
+    await assert.rejects(safePath(root, '../sample.mp4'), { code: 'VIDEO_SOURCE_UNAVAILABLE' });
+});
+
+test('Windows junctions remain forbidden at and beneath video roots', { skip: process.platform !== 'win32' }, async t => {
+    const base = await mkdtemp(path.join(tmpdir(), 'ttb-video-link-'));
+    removeAfterTests(base);
+    const real = path.join(base, 'real'), link = path.join(base, 'linked');
+    await mkdir(real);
+    if (!await fixtureLink(t, real, link, 'junction')) return;
+    await assert.rejects(safePath({ path: link }, '', true), { code: 'VIDEO_SOURCE_UNAVAILABLE' });
+    await assert.rejects(safePath({ path: base }, 'linked', true), { code: 'VIDEO_SOURCE_UNAVAILABLE' });
 });

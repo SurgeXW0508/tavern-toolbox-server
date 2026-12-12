@@ -1,10 +1,11 @@
 const ID = /^[a-z][a-z0-9.-]*$/;
 const CAPABILITY_ID = /^[a-z][a-zA-Z0-9.-]*$/;
 const STATES = new Set(['ready', 'degraded', 'unavailable', 'disabled', 'initializing', 'stopping']);
+class BudgetExceededError extends Error {}
 function bounded(call, milliseconds) {
     let timer;
     return Promise.race([Promise.resolve().then(call), new Promise((_, reject) => {
-        timer = setTimeout(() => reject(new Error('TIME_BUDGET_EXCEEDED')), milliseconds);
+        timer = setTimeout(() => reject(new BudgetExceededError('TIME_BUDGET_EXCEEDED')), milliseconds);
     })]).finally(() => clearTimeout(timer));
 }
 
@@ -17,6 +18,8 @@ export class CapabilityRegistry {
     #owners = new Map();
     #initialized = [];
     #closing;
+    #starting;
+    #acquisition;
 
     register(definition) {
         if (this.#sealed) throw new Error('REGISTRY_SEALED');
@@ -32,6 +35,11 @@ export class CapabilityRegistry {
     async initialize() {
         if (this.#sealed) throw new Error('REGISTRY_SEALED');
         this.#sealed = true;
+        this.#starting = Promise.resolve().then(() => this.#initialize());
+        return this.#starting;
+    }
+
+    async #initialize() {
         const owners = this.#owners;
         for (const [id, module] of this.#definitions) {
             for (const capability of module.capabilities) {
@@ -49,6 +57,7 @@ export class CapabilityRegistry {
         while (pending.size) {
             let progressed = false;
             for (const id of [...pending]) {
+                if (this.#closing) return;
                 const module = this.#definitions.get(id);
                 if (module.dependsOn?.some(dep => pending.has(dep))) continue;
                 pending.delete(id);
@@ -57,20 +66,25 @@ export class CapabilityRegistry {
                 const reasonCode = this.#errors.get(id) || (dependencyFailed ? 'DEPENDENCY_UNAVAILABLE' : null);
                 if (reasonCode) { this.#states.set(id, { state: 'unavailable', reasonCode }); continue; }
                 const controller = new AbortController();
-                const pendingInit = Promise.resolve().then(() => module.initialize?.(controller.signal));
+                this.#acquisition = controller;
+                const pendingInit = Promise.resolve().then(() => {
+                    controller.signal.throwIfAborted();
+                    return module.initialize?.(controller.signal);
+                });
                 try {
                     await bounded(() => pendingInit, 3000);
                     this.#initialized.push(module);
+                    if (this.#closing) return;
                     this.#states.set(id, { state: 'ready', reasonCode: null });
                 } catch (error) {
                     controller.abort();
-                    this.#states.set(id, { state: 'unavailable', reasonCode: 'MODULE_INITIALIZATION_FAILED' });
+                    if (!this.#closing) this.#states.set(id, { state: 'unavailable', reasonCode: 'MODULE_INITIALIZATION_FAILED' });
                     // A timed-out acquisition may still publish a handle. Dispose it on settlement.
-                    if (error?.message === 'TIME_BUDGET_EXCEEDED') {
+                    if (error instanceof BudgetExceededError) {
                         const release = () => this.#release(module);
                         pendingInit.then(release, release);
                     } else await this.#release(module);
-                }
+                } finally { this.#acquisition = null; }
             }
             if (!progressed) {
                 for (const id of pending) this.#states.set(id, { state: 'unavailable', reasonCode: 'DEPENDENCY_CYCLE' });
@@ -134,12 +148,16 @@ export class CapabilityRegistry {
     shutdown() {
         if (!this.#closing) {
             for (const id of this.#definitions.keys()) this.#states.set(id, { state: 'stopping', reasonCode: null });
+            this.#sealed = true;
             this.#closing = this.#drain();
+            this.#acquisition?.abort();
         }
         return this.#closing;
     }
 
     async #drain() {
+        // Let the bounded acquisition finish or roll back before its dependencies close.
+        try { await this.#starting; } catch { /* initialize() reports the failure. */ }
         for (const module of this.#initialized.reverse()) await this.#release(module);
         this.#initialized.length = 0;
     }

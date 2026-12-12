@@ -149,3 +149,41 @@ test('parsed and streamed account JSON share UTF-8 budgets and domain errors', a
         yield Buffer.from('{');
     } }, 100, fail), /INVALID_REQUEST/);
 });
+
+test('shutdown during initialization cancels acquisition and drains once before dependencies', async () => {
+    const r = new CapabilityRegistry(), events = [];
+    const start = Promise.withResolvers(), finish = Promise.withResolvers();
+    r.register({ id: 'parent', version: '1', capabilities: [], shutdown() { events.push('parent'); } });
+    r.register({ id: 'slow', version: '1', capabilities: [], dependsOn: ['parent'],
+        initialize(signal) { start.resolve(signal); return finish.promise; },
+        shutdown() { events.push('slow'); } });
+    r.register({ id: 'unused', version: '1', capabilities: [], initialize() { events.push('unexpected'); } });
+    const init = r.initialize(), signal = await start.promise;
+    const closing = r.shutdown();
+    finish.resolve();
+    await Promise.all([init, closing, r.shutdown()]);
+    assert.deepEqual(events, ['slow', 'parent']);
+    assert.ok(signal.aborted);
+    assert.ok((await r.snapshot({})).modules.every(m => m.state === 'stopping'));
+    await assert.rejects(r.initialize(), /REGISTRY_SEALED/);
+});
+
+test('module errors matching timeout text still finish rollback before the next module', async () => {
+    const r = new CapabilityRegistry(), events = [];
+    r.register({ id: 'failed', version: '1', capabilities: [],
+        initialize() { throw Error('TIME_BUDGET_EXCEEDED'); },
+        async shutdown() { await new Promise(resolve => setImmediate(resolve)); events.push('released'); } });
+    r.register({ id: 'next', version: '1', capabilities: [], initialize() { events.push('next'); } });
+    await r.initialize();
+    await r.shutdown();
+    assert.deepEqual(events, ['released', 'next']);
+});
+
+test('immediate shutdown skips modules that have not started', async () => {
+    const r = new CapabilityRegistry(), events = [];
+    r.register({ id: 'unused', version: '1', capabilities: [],
+        initialize() { events.push('init'); }, shutdown() { events.push('close'); } });
+    await Promise.all([r.initialize(), r.shutdown()]);
+    assert.deepEqual(events, []);
+    assert.equal((await r.snapshot({})).modules[0].state, 'stopping');
+});
