@@ -37,7 +37,7 @@ export function attachVideoRoutes(router, { video, registry, config, send, failu
                 if (req.get('X-TTB-Context') !== context.contextId) fail('CONTEXT_CHANGED');
                 if (post && !mutationGate(req, config.policy.core.allowedOrigins)) fail('CSRF_REJECTED');
             }
-            const cap = (await registry.snapshot(context)).capabilities.find(row => row.id === capability);
+            const cap = await registry.capability(context, capability);
             if (cap?.moduleId !== 'video' || !cap.operations.find(row => row.id === (operation === 'readProgress' ? 'read' : operation === 'writeProgress' ? 'write' : operation))?.available) fail('VIDEO_UNAVAILABLE');
             let result;
             if (streaming) {

@@ -1,6 +1,7 @@
+import { removeAfterTests } from './fixtures/storage.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile, stat, readFile } from 'node:fs/promises';
+import { mkdtemp, writeFile, stat, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { once } from 'node:events';
@@ -32,7 +33,7 @@ function sink() {
 }
 async function root(t) {
     const directory = await mkdtemp(path.join(tmpdir(), 'ttb-audio-sources-'));
-    t.after(() => rm(directory, { recursive: true, force: true })); return directory;
+    removeAfterTests(directory); return directory;
 }
 async function sources(t, configuration = config(), options = {}) {
     const directory = await root(t), audio = createAudio(configuration, { resolver, open: async () => response(), ...options });
@@ -60,7 +61,7 @@ test('canonical identity and stable path survive restart, concurrent reuse and d
     const restarted = createAudioSources(config(), h.audio); await restarted.definition.initialize(); t.after(() => restarted.definition.shutdown());
     assert.deepEqual(await restarted.read(h.alice, desktop.source.sourceId), desktop.source);
     const file = path.join(h.alice.userRoot, 'tavern-toolbox-server', 'audio-sources-v1', 'sources.sqlite');
-    assert.equal((await stat(file)).mode & 0o777, 0o600);
+    if (process.platform !== 'win32') assert.equal((await stat(file)).mode & 0o777, 0o600);
 });
 
 test('metadata creation grants no Network permission; each stream rechecks allowlist, DNS, redirect and finite policy', async t => {

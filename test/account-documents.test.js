@@ -1,6 +1,7 @@
+import { removeAfterTests } from './fixtures/storage.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, copyFile, stat } from 'node:fs/promises';
+import { mkdtemp, copyFile, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -14,7 +15,7 @@ const settings = () => ({ settingsVersion: 5, injectionEnabled: true, injectionP
 const commit = (s, c, revision = 0, payload = settings()) => s.commit(c, 'outfit-settings', { schemaVersion: 1, expectedRevision: revision, payload });
 async function fixture(t) {
     const root = await mkdtemp(path.join(tmpdir(), 'ttb-documents-'));
-    t.after(() => rm(root, { recursive: true, force: true }));
+    removeAfterTests(root);
     const s = createAccountDocuments(config); await s.definition.initialize(); t.after(() => s.definition.shutdown());
     return { root, s, alice: { userRoot: path.join(root, 'alice') }, bob: { userRoot: path.join(root, 'bob') } };
 }
@@ -30,7 +31,7 @@ test('registered documents isolate users and revisions; independent clients comp
     assert.equal((await s.read(bob, 'outfit-settings', 1)).revision, 0);
     assert.throws(() => s.read(alice, '../unregistered', 1), { code: 'DOCUMENT_NOT_REGISTERED' });
     assert.throws(() => s.read(alice, 'outfit-settings', 2), { code: 'DOCUMENT_SCHEMA_INCOMPATIBLE' });
-    assert.equal((await stat(path.join(alice.userRoot, 'tavern-toolbox-server/account-documents-v1/documents.sqlite'))).mode & 0o777, 0o600);
+    if (process.platform !== 'win32') assert.equal((await stat(path.join(alice.userRoot, 'tavern-toolbox-server/account-documents-v1/documents.sqlite'))).mode & 0o777, 0o600);
 });
 
 test('all invalid fields, duplicates, builtins and capacity failures reject the complete document', async t => {

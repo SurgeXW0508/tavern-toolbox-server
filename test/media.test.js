@@ -1,3 +1,4 @@
+import { removeAfterTests } from './fixtures/storage.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, cp, rm, writeFile } from 'node:fs/promises';
@@ -30,7 +31,7 @@ async function fixture(format, color) {
 }
 async function temp(t) {
     const root = await mkdtemp(path.join(tmpdir(), 'ttb-media-'));
-    t.after(() => rm(root, { recursive: true, force: true }));
+    removeAfterTests(root);
     return root;
 }
 

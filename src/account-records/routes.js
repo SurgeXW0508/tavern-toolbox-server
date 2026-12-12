@@ -1,3 +1,4 @@
+import { readJsonBody } from '../transport/json-body.js';
 import { mutationGate } from '../security.js';
 import { fail, RecordFailure } from './validation.js';
 
@@ -12,19 +13,9 @@ export function attachAccountRecordRoutes(router, { records, config, send, failu
             if (mutation && !mutationGate(req, config.policy.core.allowedOrigins)) fail('CSRF_REJECTED');
             let result;
             if (mutation) {
-                if (Object.keys(req.query).length || !/^application\/json(?:\s*;|\s*$)/i.test(req.headers['content-type'] || '')) fail('INVALID_REQUEST');
+                if (Object.keys(req.query).length) fail('INVALID_REQUEST');
                 const budget = operation === 'delete' ? 4096 : c.maxBytes + 4096;
-                let body = req.body;
-                if (body === undefined) {
-                    const chunks = []; let bytes = 0;
-                    for await (const chunk of req) {
-                        bytes += chunk.length;
-                        if (bytes > budget) fail('RECORD_TOO_LARGE');
-                        chunks.push(chunk);
-                    }
-                    try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { fail('INVALID_REQUEST'); }
-                }
-                if (Buffer.byteLength(JSON.stringify(body) || '', 'utf8') > budget) fail('RECORD_TOO_LARGE');
+                const body = await readJsonBody(req, budget, fail, 'RECORD_TOO_LARGE');
                 result = await records[operation](context, c.id, req.params.id, body);
             } else if (operation === 'read') {
                 if (Object.keys(req.query).join(',') !== 'schemaVersion' || req.query.schemaVersion !== String(c.schemaVersion)) fail('RECORD_SCHEMA_INCOMPATIBLE');

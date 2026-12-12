@@ -31,15 +31,10 @@ test("Outfit HTTP distinguishes a full relation conflict from exhausted receipts
             },
         },
         registry: {
-            snapshot: async () => ({
-                capabilities: [
-                    {
-                        id: "outfit.video",
-                        moduleId: "outfit-video",
-                        operations: [{ id: "command", available: true }],
-                    },
-                ],
-            }),
+            capability: async (_, id) => id === "outfit.video" ? {
+                id, moduleId: "outfit-video",
+                operations: [{ id: "command", available: true }],
+            } : undefined,
         },
         config: { policy: { core: { allowedOrigins: [origin] } } },
         send: (res, status, data) => res.status(status).json(data),

@@ -1,3 +1,4 @@
+import { removeAfterTests } from './fixtures/storage.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
@@ -40,7 +41,7 @@ async function fixture(t) {
         server.closeAllConnections();
         await new Promise(resolve => server.close(resolve));
         await core.shutdown();
-        await rm(root, { recursive: true, force: true });
+        removeAfterTests(root);
     });
     const url = 'http://127.0.0.1:' + server.address().port;
     async function status(user) {

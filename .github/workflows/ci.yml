@@ -13,17 +13,22 @@ permissions:
 
 jobs:
   verify:
-    runs-on: ubuntu-latest
+    runs-on: windows-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
           cache: npm
-      - run: openssl version
       - run: npm ci --ignore-scripts
-      - run: npm run check
-      - run: npm run audit:privacy
+      # Ubuntu runs the full suite and history audit on these same events.
+      - name: Windows lifecycle and storage regressions
+        run: >-
+          node --test --test-concurrency=1
+          test/runtime.test.js test/media.test.js test/genesis-http.test.js
+          test/account-documents.test.js test/account-records.test.js
+          test/network-policy.test.js test/audio-assets.test.js
+          test/video.test.js test/video-http.test.js

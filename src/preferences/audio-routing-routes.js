@@ -25,7 +25,7 @@ export function attachAudioRoutingPreferenceRoutes(router, { preferences, regist
                     || Buffer.byteLength(JSON.stringify(body)) > 65536) fail('INVALID_REQUEST');
                 hosts = body.hosts;
             }
-            const capability = (await registry.snapshot(context)).capabilities.find(item => item.id === 'preferences.audioRouting');
+            const capability = await registry.capability(context, 'preferences.audioRouting');
             if (capability?.state !== 'ready' || capability.operations.find(item => item.id === operation)?.available !== true)
                 fail(capability?.reasonCode || 'PREFERENCE_UNAVAILABLE');
             const result = operation === 'read' ? await preferences.read(context) : await preferences.mutate(context, operation, hosts);

@@ -1,6 +1,7 @@
+import { removeAfterTests } from './fixtures/storage.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile, readFile } from 'node:fs/promises';
+import { mkdtemp, writeFile, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { once } from 'node:events';
@@ -12,7 +13,7 @@ import { createAudioRoutingPreferences } from '../src/preferences/audio-routing.
 const configuration = { policy: validatePolicy({ schemaVersion: 1, core: { allowedOrigins: ['https://example.test'] } }) };
 async function fixture(t) {
     const root = await mkdtemp(path.join(tmpdir(), 'ttb-preferences-'));
-    t.after(() => rm(root, { recursive: true, force: true }));
+    removeAfterTests(root);
     return root;
 }
 

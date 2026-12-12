@@ -1,6 +1,7 @@
+import { removeAfterTests, fixtureLink } from './fixtures/storage.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, readFile, rename, symlink, rm, stat } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, rename, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
@@ -8,7 +9,7 @@ import { Writable } from 'node:stream';
 import { DatabaseSync } from 'node:sqlite';
 import { createVideo } from '../src/video/index.js';
 import { validatePolicy } from '../src/config.js';
-import { openVideo, locator } from '../src/video/roots.js';
+import { openVideo, locator, safePath } from '../src/video/roots.js';
 import { VideoDiscovery } from '../src/video/discovery.js';
 import { VideoStore } from '../src/video/store.js';
 import { byteRange, streamLocalFile } from '../src/transport/local-file-stream.js';
@@ -30,7 +31,7 @@ async function fixture(t) {
     const alice = { contextId: 'a'.repeat(32), userHandle: 'alice', userRoot: path.join(root, 'alice') };
     const bob = { contextId: 'b'.repeat(32), userHandle: 'bob', userRoot: path.join(root, 'bob') };
     await mkdir(alice.userRoot); await mkdir(bob.userRoot);
-    t.after(async () => { await video.close(); await rm(root, { recursive: true, force: true }); });
+    t.after(async () => { await video.close(); removeAfterTests(root); });
     return { root, source, config, video, alice, bob, file: path.join(source, 'clip.mp4') };
 }
 async function register(h) {
@@ -66,7 +67,7 @@ test('Discovery and registration use opaque candidates, revalidate files, dedupl
     await h.video.close();
     const restarted = createVideo(h.config); await restarted.definition.initialize(); t.after(() => restarted.close());
     assert.equal((await restarted.list(h.alice)).total, 1);
-    const info = await stat(path.join(h.alice.userRoot, 'tavern-toolbox-server/video-v1/metadata.sqlite')); assert.equal(info.mode & 0o777, 0o600);
+    const info = await stat(path.join(h.alice.userRoot, 'tavern-toolbox-server/video-v1/metadata.sqlite')); if (process.platform !== 'win32') assert.equal(info.mode & 0o777, 0o600);
     assert.deepEqual(await readFile(h.file), sample);
 });
 
@@ -74,8 +75,10 @@ test('Directory paths, links, swapped files and partial/offline results fail wit
     const h = await fixture(t), { item, page } = await register(h);
     for (const value of ['../source-other/clip.mp4', '/clip.mp4', 'a/../clip.mp4', 'a\\b', 'a//b', 'a\0b']) assert.throws(() => locator(value));
     await assert.rejects(h.video.browse(h.alice, { rootKey: 'clips', path: '../' }), { code: 'INVALID_REQUEST' });
-    await mkdir(path.join(h.source, 'folder')); await symlink(h.source, path.join(h.source, 'linked'));
-    await assert.rejects(openVideo(h.config.policy.video, h.alice, 'clips', 'linked/clip.mp4'), { code: 'VIDEO_SOURCE_UNAVAILABLE' });
+    await mkdir(path.join(h.source, 'folder'));
+    if (await fixtureLink(t, h.source, path.join(h.source, 'linked'), 'dir')) {
+        await assert.rejects(openVideo(h.config.policy.video, h.alice, 'clips', 'linked/clip.mp4'), { code: 'VIDEO_SOURCE_UNAVAILABLE' });
+    }
     await rename(h.file, h.file + '.old'); await writeFile(h.file, sample);
     const row = page.entries.find(row => row.name === 'clip.mp4');
     await assert.rejects(h.video.register(h.alice, { candidateId: row.id, operationId: randomUUID(), title: 'Other' }), { code: 'VIDEO_SOURCE_CHANGED' });
@@ -178,9 +181,11 @@ test('Directory discovery rejects overflow, reports unsupported neighbours and d
     const page = await h.video.browse(h.alice, { rootKey: 'clips' });
     assert.equal(page.entries.find(row => row.name === 'broken.mp4').kind, 'unavailable');
     await assert.rejects(h.video.register(h.alice, { candidateId: page.entries.find(row => row.name === 'broken.mp4').id, operationId: randomUUID(), title: 'Bad' }), { code: 'VIDEO_CANDIDATE_EXPIRED' });
-    const linked = path.join(h.root, 'linked-root'); await symlink(h.source, linked);
-    const policy = { ...h.config.policy.video, roots: [{ ...h.config.policy.video.roots[0], path: linked }] };
-    await assert.rejects(openVideo(policy, h.alice, 'clips', 'clip.mp4'), { code: 'VIDEO_SOURCE_UNAVAILABLE' });
+    const linked = path.join(h.root, 'linked-root');
+    if (await fixtureLink(t, h.source, linked, 'dir')) {
+        const policy = { ...h.config.policy.video, roots: [{ ...h.config.policy.video.roots[0], path: linked }] };
+        await assert.rejects(openVideo(policy, h.alice, 'clips', 'clip.mp4'), { code: 'VIDEO_SOURCE_UNAVAILABLE' });
+    }
     for (let i = 0; i < 1000; i++) await writeFile(path.join(h.source, `entry-${i}.txt`), '');
     await assert.rejects(h.video.browse(h.alice, { rootKey: 'clips' }), { code: 'VIDEO_DIRECTORY_LIMIT' });
     assert.equal((await h.video.list(h.alice)).total, 0);
@@ -211,4 +216,31 @@ test('Successful directory navigation replaces its snapshot, ancestors stay reac
     await rename(path.join(h.source, 'sub'), path.join(h.source, 'moved'));
     await assert.rejects(discovery.browse(h.alice, { directoryId: back.entries.find(row => row.name === 'sub').id }), { code: 'VIDEO_SOURCE_UNAVAILABLE' });
     assert.equal(discovery.sessions.has(back.sessionId), true); assert.equal(discovery.sessions.size, 1);
+});
+
+test('Windows short aliases work only in the configured video root', { skip: process.platform !== 'win32' }, async t => {
+    const base = await mkdtemp(path.join(tmpdir(), 'ttb-video-alias-'));
+    removeAfterTests(base);
+    const long = path.join(base, 'ToolboxVideoFixture'), short = path.join(base, 'TOOLBO~1');
+    await mkdir(long);
+    try { await stat(short); } catch (error) {
+        if (error.code === 'ENOENT') return t.skip('8.3 names unavailable on fixture volume');
+        throw error;
+    }
+    const root = { path: short };
+    await writeFile(path.join(long, 'sample.mp4'), sample);
+    assert.equal(await safePath(root, '', true), short);
+    assert.deepEqual(await readFile(await safePath(root, 'sample.mp4')), sample);
+    await assert.rejects(safePath({ path: base }, 'TOOLBO~1/sample.mp4'), { code: 'VIDEO_SOURCE_UNAVAILABLE' });
+    await assert.rejects(safePath(root, '../sample.mp4'), { code: 'VIDEO_SOURCE_UNAVAILABLE' });
+});
+
+test('Windows junctions remain forbidden at and beneath video roots', { skip: process.platform !== 'win32' }, async t => {
+    const base = await mkdtemp(path.join(tmpdir(), 'ttb-video-link-'));
+    removeAfterTests(base);
+    const real = path.join(base, 'real'), link = path.join(base, 'linked');
+    await mkdir(real);
+    if (!await fixtureLink(t, real, link, 'junction')) return;
+    await assert.rejects(safePath({ path: link }, '', true), { code: 'VIDEO_SOURCE_UNAVAILABLE' });
+    await assert.rejects(safePath({ path: base }, 'linked', true), { code: 'VIDEO_SOURCE_UNAVAILABLE' });
 });

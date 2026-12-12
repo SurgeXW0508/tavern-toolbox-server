@@ -1,3 +1,4 @@
+import { readJsonBody } from '../transport/json-body.js';
 import { mutationGate } from '../security.js';
 import { DocumentFailure } from './validation.js';
 
@@ -11,22 +12,12 @@ export function attachAccountDocumentRoutes(router, { documents, registry, confi
             const consumer = documents.consumers.get(req.params.id);
             if (!consumer) fail('DOCUMENT_NOT_REGISTERED');
             if (operation === 'commit' && !mutationGate(req, config.policy.core.allowedOrigins)) fail('CSRF_REJECTED');
-            const capability = (await registry.snapshot(context)).capabilities.find(c => c.id === 'account.documents');
+            const capability = await registry.capability(context, 'account.documents');
             if (capability?.state !== 'ready' || !capability.operations.find(o => o.id === operation)?.available)
                 fail('DOCUMENT_STORE_UNAVAILABLE');
             let body = req.body;
             if (operation === 'commit') {
-                if (!/^application\/json(?:\s*;|\s*$)/i.test(req.headers['content-type'] || '')) fail('INVALID_REQUEST');
-                if (body === undefined) {
-                    const chunks = []; let bytes = 0;
-                    for await (const chunk of req) {
-                        bytes += chunk.length;
-                        if (bytes > consumer.maxBytes + 4096) fail('DOCUMENT_TOO_LARGE');
-                        chunks.push(chunk);
-                    }
-                    try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { fail('INVALID_REQUEST'); }
-                }
-                if (Buffer.byteLength(JSON.stringify(body) || '') > consumer.maxBytes + 4096) fail('DOCUMENT_TOO_LARGE');
+                body = await readJsonBody(req, consumer.maxBytes + 4096, fail, 'DOCUMENT_TOO_LARGE');
             } else if (Object.keys(req.query).join(',') !== 'schemaVersion' || req.query.schemaVersion !== String(consumer.schemaVersion)) {
                 fail('DOCUMENT_SCHEMA_INCOMPATIBLE');
             }

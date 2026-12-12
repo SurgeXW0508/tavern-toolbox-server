@@ -1,6 +1,7 @@
+import { removeAfterTests } from './fixtures/storage.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { once } from 'node:events';
@@ -23,7 +24,7 @@ async function host(t, invalid = false) {
     const router = express.Router(); core.attach(router); const prefix = '/st/api/plugins/tavern-toolbox-server'; app.use(prefix, router);
     const server = app.listen(0, '127.0.0.1'); await once(server, 'listening');
     const url = `http://127.0.0.1:${server.address().port}`;
-    t.after(async () => { await core.shutdown(); server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); await rm(root, { recursive: true, force: true }); });
+    t.after(async () => { await core.shutdown(); server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); removeAfterTests(root); });
     async function request(route, { user = 'alice', method = 'GET', body, headers = {}, native = false } = {}) {
         const response = await fetch(url + prefix + route, { method, headers: { ...(user ? { 'x-test-user': user } : {}),
             ...(!native ? { 'X-TTB-Protocol': '1.0' } : {}), ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}), ...headers }, body: body === undefined ? undefined : JSON.stringify(body) });

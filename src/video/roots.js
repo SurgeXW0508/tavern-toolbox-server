@@ -28,7 +28,19 @@ export async function safePath(root, relative, directory = false) {
         const info = await lstat(cursor);
         if (info.isSymbolicLink() || (i < parts.length - 1 || directory) && !info.isDirectory()) fail('VIDEO_SOURCE_UNAVAILABLE');
     }
-    if (await realpath(target) !== target) fail('VIDEO_SOURCE_UNAVAILABLE');
+    const canonical = await realpath(target);
+    if (canonical !== target) {
+        if (process.platform !== 'win32') fail('VIDEO_SOURCE_UNAVAILABLE');
+        if (path.relative(canonical, target) !== '') {
+            // Only the administrator's root may contain an 8.3 alias. Keep
+            // the caller's suffix literal and never canonicalize away a link
+            // before the component checks above.
+            if (!/~\d/.test(root.path)) fail('VIDEO_SOURCE_UNAVAILABLE');
+            const base = await realpath(root.path);
+            if (path.relative(base, canonical).toLowerCase() !== within.toLowerCase())
+                fail('VIDEO_SOURCE_UNAVAILABLE');
+        }
+    }
     return target;
 }
 export function containerMime(prefix) {

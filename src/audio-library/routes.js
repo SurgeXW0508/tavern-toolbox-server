@@ -37,7 +37,7 @@ export function attachAudioLibraryRoutes(router, { library, registry, config, se
             if (req.get('X-TTB-Context') !== context.contextId) fail('CONTEXT_CHANGED');
             const mutation = ['update', 'observe', 'category'].includes(operation);
             if (mutation && !mutationGate(req, config.policy.core.allowedOrigins)) fail('CSRF_REJECTED');
-            const cap = (await registry.snapshot(context)).capabilities.find((item) => item.id === 'audio.library');
+            const cap = await registry.capability(context, 'audio.library');
             if (
                 cap?.moduleId !== 'audio-library' ||
                 cap.operations.find((item) => item.id === operation)?.available !== true

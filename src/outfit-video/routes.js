@@ -26,9 +26,7 @@ export function attachOutfitVideoRoutes(
                     )
                 )
                     fail("OUTFIT_VIDEO_VALIDATION");
-                const cap = (
-                    await registry.snapshot(context)
-                ).capabilities.find((row) => row.id === "outfit.video");
+                const cap = await registry.capability(context, "outfit.video");
                 if (
                     cap?.moduleId !== "outfit-video" ||
                     cap.operations.find((row) => row.id === operation)

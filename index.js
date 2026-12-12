@@ -6,13 +6,26 @@ export const info = {
     description: 'Optional server capabilities for Tavern Toolbox.',
 };
 
-let core;
+let instance;
 export async function init(router) {
-    core = await createCore();
-    core.attach(router);
+    if (instance) throw new Error('PLUGIN_ALREADY_INITIALIZED');
+    instance = createCore().then(async core => {
+        try {
+            core.attach(router);
+            return core;
+        } catch (error) {
+            await core.shutdown();
+            throw error;
+        }
+    });
+    try { await instance; }
+    catch (error) { instance = null; throw error; }
 }
 
 export async function exit() {
+    const current = instance;
+    if (!current) return;
+    const core = await current.catch(() => null);
     await core?.shutdown();
-    core = null;
+    if (instance === current) instance = null;
 }

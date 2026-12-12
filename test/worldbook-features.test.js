@@ -1,6 +1,7 @@
+import { removeAfterTests } from './fixtures/storage.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -13,7 +14,7 @@ async function fixture(t) {
     await store.initialize();
     t.after(async () => {
         store.close();
-        await rm(root, { recursive: true, force: true });
+        removeAfterTests(root);
     });
     const send = (action, data, commandId = token()) => store.execute({ commandId, action, data });
     const create = (name, rows = []) =>

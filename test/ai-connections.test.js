@@ -1,3 +1,4 @@
+import { removeAfterTests } from './fixtures/storage.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,rm,stat} from 'node:fs/promises';
@@ -7,7 +8,7 @@ import {createAiConnections} from '../src/ai-connections/store.js';
 const config={policy:{core:{allowedOrigins:['https://example.test']}}};
 const profile={id:'synthetic-profile',name:'Example',apiUrl:'https://example.invalid/v1',model:'synthetic-model',models:[],source:'openai',proxyPreset:'',streamMode:'auto',imageInput:{enabled:false,maxImagesPerRequest:1},parameters:{}};
 test('account metadata persists across clients while secrets require exact revision; CAS prevents lost updates',async t=>{
- const root=await mkdtemp(path.join(tmpdir(),'ttb-ai-'));t.after(()=>rm(root,{recursive:true,force:true}));
+ const root=await mkdtemp(path.join(tmpdir(),'ttb-ai-'));removeAfterTests(root);
  const a=createAiConnections(config),b=createAiConnections(config);await a.definition.initialize();await b.definition.initialize();t.after(()=>a.definition.shutdown());t.after(()=>b.definition.shutdown());
  const alice={userRoot:path.join(root,'alice')},bob={userRoot:path.join(root,'bob')};
  const saved=await a.command(alice,{operation:'save',expectedRevision:0,profile,key:'synthetic-credential'});
@@ -22,10 +23,10 @@ test('account metadata persists across clients while secrets require exact revis
  await a.command(alice,{operation:'default',expectedRevision:2,id:profile.id});
  await b.command(alice,{operation:'delete',expectedRevision:3,id:profile.id});
  assert.equal((await a.read(alice)).defaultProfileId,'');
- assert.equal((await stat(path.join(alice.userRoot,'tavern-toolbox-server/ai-connections-v1/connections.sqlite'))).mode&0o777,0o600);
+ if (process.platform !== 'win32') assert.equal((await stat(path.join(alice.userRoot,'tavern-toolbox-server/ai-connections-v1/connections.sqlite'))).mode&0o777,0o600);
 });
 test('invalid metadata and oversized secret fail without partial persistence',async t=>{
- const root=await mkdtemp(path.join(tmpdir(),'ttb-ai-'));t.after(()=>rm(root,{recursive:true,force:true}));const s=createAiConnections(config);await s.definition.initialize();t.after(()=>s.definition.shutdown());const c={userRoot:root};
+ const root=await mkdtemp(path.join(tmpdir(),'ttb-ai-'));removeAfterTests(root);const s=createAiConnections(config);await s.definition.initialize();t.after(()=>s.definition.shutdown());const c={userRoot:root};
  for(const p of [{...profile,apiKey:'unexpected'},{...profile,id:'../invalid'},{...profile,apiUrl:'javascript:alert(1)'}])await assert.rejects(s.command(c,{operation:'save',expectedRevision:0,profile:p,key:''}),{code:'INVALID_REQUEST'});
  await assert.rejects(s.command(c,{operation:'save',expectedRevision:0,profile,key:'x'.repeat(8193)}),{code:'INVALID_REQUEST'});
  assert.equal((await s.read(c)).revision,0);
@@ -33,7 +34,7 @@ test('invalid metadata and oversized secret fail without partial persistence',as
 
 test('HTTP credential reads require authenticated context, protocol, trusted Origin and CSRF; lists/logs omit keys',async t=>{
  const {default:express}=await import('express');const {once}=await import('node:events');const {createCore}=await import('../src/core.js');
- const root=await mkdtemp(path.join(tmpdir(),'ttb-ai-http-'));t.after(()=>rm(root,{recursive:true,force:true}));const logs=[];
+ const root=await mkdtemp(path.join(tmpdir(),'ttb-ai-http-'));removeAfterTests(root);const logs=[];
  const core=await createCore({logger:{info:v=>logs.push(v),error:v=>logs.push(v)},policyOptions:{configPath:path.join(root,'policy.json'),read:async()=>JSON.stringify({schemaVersion:1,core:{allowedOrigins:['https://example.test']}})}});t.after(()=>core.shutdown());
  const app=express();app.use(express.json({limit:'64kb'}));app.use((req,res,next)=>{const user=req.headers['x-test-user'];if(['alice','bob'].includes(user))req.user={profile:{handle:user,enabled:true},directories:{root:path.join(root,user)}};req.session={csrfToken:'fixture-csrf'};next();});const router=express.Router();core.attach(router);app.use(router);
  const server=app.listen(0,'127.0.0.1');await once(server,'listening');t.after(()=>new Promise(r=>server.close(r)));const base='http://127.0.0.1:'+server.address().port;const contexts={};
@@ -51,7 +52,7 @@ test('HTTP credential reads require authenticated context, protocol, trusted Ori
 });
 
 test('concurrent writes accept one revision, explicit empty key clears it, and restart retains committed data',async t=>{
- const root=await mkdtemp(path.join(tmpdir(),'ttb-ai-cas-'));t.after(()=>rm(root,{recursive:true,force:true}));const c={userRoot:root};
+ const root=await mkdtemp(path.join(tmpdir(),'ttb-ai-cas-'));removeAfterTests(root);const c={userRoot:root};
  const s=createAiConnections(config);await s.definition.initialize();
  const results=await Promise.allSettled(['first','second'].map(name=>s.command(c,{operation:'save',expectedRevision:0,profile:{...profile,name,model:''},key:'synthetic-credential'})));
  assert.equal(results.filter(r=>r.status==='fulfilled').length,1);assert.equal(results.find(r=>r.status==='rejected').reason.code,'REVISION_CONFLICT');
@@ -62,7 +63,7 @@ test('concurrent writes accept one revision, explicit empty key clears it, and r
 
 test('stopped backup restore starts a new authenticated context and rejects old writes and credentials despite repeated revisions',async t=>{
  const {copyFile}=await import('node:fs/promises');const {default:express}=await import('express');const {once}=await import('node:events');const {createCore}=await import('../src/core.js');
- const root=await mkdtemp(path.join(tmpdir(),'ttb-ai-restore-'));t.after(()=>rm(root,{recursive:true,force:true}));
+ const root=await mkdtemp(path.join(tmpdir(),'ttb-ai-restore-'));removeAfterTests(root);
  const userRoot=path.join(root,'synthetic-user');const db=path.join(userRoot,'tavern-toolbox-server/ai-connections-v1/connections.sqlite'),backup=path.join(root,'backup.sqlite');
  const options={logger:{info(){},error(){}},policyOptions:{configPath:path.join(root,'policy.json'),read:async()=>JSON.stringify({schemaVersion:1,core:{allowedOrigins:['https://example.test']}})}};
  let core,router;const start=async()=>{core=await createCore(options);router=express.Router();core.attach(router);};await start();t.after(()=>core.shutdown());

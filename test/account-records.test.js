@@ -1,3 +1,4 @@
+import { removeAfterTests, fixtureLink } from './fixtures/storage.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm, stat, symlink, mkdir, copyFile, chmod, writeFile, readFile } from 'node:fs/promises';
@@ -10,7 +11,7 @@ const config = { policy: { core: { allowedOrigins: ['https://example.test'] } } 
 const consumer = (id = 'test-records', overrides = {}) => ({ id, schemaVersion: 1, maxBytes: 80, maxRecords: 4, maxStorageBytes: 1400,
     validate(p) { if (!p || Object.keys(p).join(',') !== 'text' || typeof p.text !== 'string') throw Error('invalid'); }, ...overrides });
 async function fixture(t, consumers = [consumer(), consumer('other-records')]) {
-    const root = await mkdtemp(path.join(tmpdir(), 'ttb-records-')); t.after(() => rm(root, { recursive: true, force: true }));
+    const root = await mkdtemp(path.join(tmpdir(), 'ttb-records-')); removeAfterTests(root);
     const store = createAccountRecords(config, { consumers }); await store.definition.initialize(); t.after(() => store.definition.shutdown());
     const alice = { userRoot: path.join(root, 'alice'), contextId: 'alice-context' }, bob = { userRoot: path.join(root, 'bob'), contextId: 'bob-context' };
     return { root, store, alice, bob, file: path.join(alice.userRoot, 'tavern-toolbox-server/account-records-v1/records.sqlite') };
@@ -28,7 +29,7 @@ test('Consumer registration rejects non-string IDs without coercion', () => {
         assert.equal(createAccountRecords(config, { consumers: [consumer(id)] }).consumer(id).id, id);
 });
 
-test('record operations harden their own directory and DB without changing existing shared parent or sibling permissions', async t => {
+test('record operations harden their own directory and DB without changing existing shared parent or sibling permissions', { skip: process.platform === 'win32' && 'POSIX modes' }, async t => {
     const { store: s, alice, file } = await fixture(t);
     const shared = path.dirname(path.dirname(file)), sibling = path.join(shared, 'account-documents-v1');
     await mkdir(sibling, { recursive: true }); await chmod(sibling, 0o750);
@@ -63,8 +64,8 @@ test('trusted registration, strict schema/identity/UTF-8 payload and isolated co
     const created = await commit(s, alice, 'a', 0, '中'.repeat(23)); assert.equal(created.revision, 1);
     assert.equal((await s.read(bob, 'test-records', 'a', 1)).status, 'missing');
     assert.equal((await s.read(alice, 'other-records', 'a', 1)).status, 'missing');
-    assert.equal((await stat(file)).mode & 0o777, 0o600);
-    assert.equal((await stat(path.dirname(file))).mode & 0o777, 0o700);
+    if (process.platform !== 'win32') assert.equal((await stat(file)).mode & 0o777, 0o600);
+    if (process.platform !== 'win32') assert.equal((await stat(path.dirname(file))).mode & 0o777, 0o700);
     assert.deepEqual((await s.read(alice, 'test-records', 'a', 1)).payload, created.payload);
 });
 
@@ -180,9 +181,11 @@ test('restart/stopped restore and symlink protection preserve independent durabl
     const restored = createAccountRecords(config, { consumers: [consumer()] }); await restored.definition.initialize(); t.after(() => restored.definition.shutdown());
     assert.equal((await restored.read(alice, 'test-records', 'a', 1)).revision, 1);
     const linkedUser = { userRoot: path.join(root, 'linked'), contextId: 'linked' };
-    await mkdir(linkedUser.userRoot); await symlink(alice.userRoot + '/tavern-toolbox-server', path.join(linkedUser.userRoot, 'tavern-toolbox-server'));
-    await assert.rejects(restored.read(linkedUser, 'test-records', 'a', 1), { code: 'RECORD_STORE_UNAVAILABLE' });
-    await symlink(path.join(root, 'unrelated'), file + '-journal');
+    await mkdir(linkedUser.userRoot);
+    if (await fixtureLink(t, path.join(alice.userRoot, 'tavern-toolbox-server'), path.join(linkedUser.userRoot, 'tavern-toolbox-server'), 'dir')) {
+        await assert.rejects(restored.read(linkedUser, 'test-records', 'a', 1), { code: 'RECORD_STORE_UNAVAILABLE' });
+    }
+    if (!await fixtureLink(t, path.join(root, 'unrelated'), file + '-journal')) return;
     await assert.rejects(restored.read(alice, 'test-records', 'a', 1), { code: 'RECORD_STORE_UNAVAILABLE' });
     await rm(file + '-journal');
     const saved = file + '.saved'; await copyFile(file, saved); await rm(file); await symlink(saved, file);
@@ -195,7 +198,7 @@ test('non-deletable consumers, maxTombstones cap, expired tombstone pruning and 
     assert.throws(() => createAccountRecords(config, { consumers: [consumer('bad', { deletable: false, maxTombstones: 1 })] }), /Invalid record consumer/);
     assert.throws(() => createAccountRecords(config, { consumers: [consumer('bad', { tombstoneRetentionMs: 1000 })] }), /Invalid record consumer/);
 
-    const root = await mkdtemp(path.join(tmpdir(), 'ttb-records-tomb-')); t.after(() => rm(root, { recursive: true, force: true }));
+    const root = await mkdtemp(path.join(tmpdir(), 'ttb-records-tomb-')); removeAfterTests(root);
     const store = createAccountRecords(config, {
         now: () => clock,
         consumers: [
@@ -248,7 +251,7 @@ test('non-deletable consumers, maxTombstones cap, expired tombstone pruning and 
 });
 
 test('schema v1 to v2 migration recounts collections, recharges tombstones and rolls back on failure', async t => {
-    const root = await mkdtemp(path.join(tmpdir(), 'ttb-records-v1-')); t.after(() => rm(root, { recursive: true, force: true }));
+    const root = await mkdtemp(path.join(tmpdir(), 'ttb-records-v1-')); removeAfterTests(root);
     const alice = { userRoot: path.join(root, 'alice'), contextId: 'alice-context' };
     const dir = path.join(alice.userRoot, 'tavern-toolbox-server/account-records-v1');
     await mkdir(dir, { recursive: true, mode: 0o700 });
@@ -298,7 +301,7 @@ test('schema v1 to v2 migration recounts collections, recharges tombstones and r
 });
 
 test('consumer transition hook validates state transitions against previous payload inside transaction', async t => {
-    const root = await mkdtemp(path.join(tmpdir(), 'ttb-records-trans-')); t.after(() => rm(root, { recursive: true, force: true }));
+    const root = await mkdtemp(path.join(tmpdir(), 'ttb-records-trans-')); removeAfterTests(root);
     const stateful = consumer('state-records', {
         transition(prev, next) {
             if (!prev) return next.text === 'init';
@@ -387,7 +390,7 @@ test('[S3-R2-Server-1] record consumer migrations upgrade on demand with quota d
     }
 
     const root = await mkdtemp(path.join(tmpdir(), 'ttb-records-mig-'));
-    t.after(() => rm(root, { recursive: true, force: true }));
+    removeAfterTests(root);
     const alice = { userRoot: path.join(root, 'alice'), contextId: 'alice-context' };
     const bob = { userRoot: path.join(root, 'bob'), contextId: 'bob-context' };
     const file = path.join(alice.userRoot, 'tavern-toolbox-server/account-records-v1/records.sqlite');

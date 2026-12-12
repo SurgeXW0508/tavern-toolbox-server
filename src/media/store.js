@@ -1,3 +1,4 @@
+import { syncDirectory } from '../sync-directory.js';
 import { randomUUID, createHash } from 'node:crypto';
 import { open, mkdir, readdir, readFile, rename, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
@@ -16,8 +17,7 @@ async function durableWrite(target, bytes) {
         await handle.sync();
         await handle.close(); handle = null;
         await rename(temporary, target);
-        const directory = await open(path.dirname(target), 'r');
-        try { await directory.sync(); } finally { await directory.close(); }
+        await syncDirectory(path.dirname(target));
     } finally {
         await handle?.close();
         await rm(temporary, { force: true }).catch(() => {});
@@ -125,8 +125,7 @@ export class MediaStore {
             try {
                 await durableWrite(stage, bytes);
                 await rename(stage, original);
-                const directory = await open(path.dirname(original), 'r');
-                try { await directory.sync(); } finally { await directory.close(); }
+                await syncDirectory(path.dirname(original));
                 let derivedSize = 0, derivedState = 'unavailable';
                 if (validated.thumbnail && this.usage().totalBytes + bytes.length + validated.thumbnail.length <= this.policy.quotaBytes) {
                     derivedState = 'failed';

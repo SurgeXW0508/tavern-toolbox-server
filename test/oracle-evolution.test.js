@@ -1,6 +1,7 @@
+import { removeAfterTests } from './fixtures/storage.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp } from 'node:fs/promises';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { createAccountDocuments } from '../src/account-documents/store.js';
@@ -335,7 +336,7 @@ test('Evolution record validators enforce 80-message cap, evolution metadata, wo
 
 test('Evolution production document and record consumers enforce CAS, user isolation and deletable tombstones', async t => {
     const root = await mkdtemp(path.join(tmpdir(), 'ttb-evolution-server-'));
-    t.after(() => rm(root, { recursive: true, force: true }));
+    removeAfterTests(root);
     const documents = createAccountDocuments(config);
     const records = createAccountRecords(config, { consumers: [...evolutionRecordConsumers] });
     await documents.definition.initialize();
@@ -411,7 +412,7 @@ test('Evolution production document and record consumers enforce CAS, user isola
 
 test('createCore registers oracle-evolution settings document and 3 record consumers in production', async t => {
     const root = await mkdtemp(path.join(tmpdir(), 'ttb-evolution-core-'));
-    t.after(() => rm(root, { recursive: true, force: true }));
+    removeAfterTests(root);
     const core = await createCore({
         logger: { info() {}, error() {} },
         policyOptions: {

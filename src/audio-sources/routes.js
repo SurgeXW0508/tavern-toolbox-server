@@ -44,7 +44,7 @@ export function attachAudioSourceRoutes(router, { sources, registry, config, sen
                 if (req.get('X-TTB-Context') !== context.contextId) fail('CONTEXT_CHANGED');
             }
             if (!['list', 'browse', 'read', 'stream', 'job'].includes(operation) && !mutationGate(req, config.policy.core.allowedOrigins)) fail('CSRF_REJECTED');
-            const capability = (await registry.snapshot(context)).capabilities.find(item => item.id === (asset ? 'audio.assets' : 'audio.sources'));
+            const capability = await registry.capability(context, (asset ? 'audio.assets' : 'audio.sources'));
             if (capability?.moduleId !== (asset ? 'audio-assets' : 'audio-sources') || capability.operations.find(op => op.id === operation)?.available !== true)
                 fail(capability?.reasonCode || 'AUDIO_SOURCE_UNAVAILABLE');
             let result;

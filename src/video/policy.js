@@ -19,7 +19,7 @@ export function validateVideo(value) {
             || typeof root.key !== 'string' || !/^[a-z][a-z0-9-]{0,63}$/.test(root.key)
             || typeof root.label !== 'string' || !root.label.trim() || root.label.length > 120 || /[\x00-\x1f\x7f]/.test(root.label)
             || typeof root.path !== 'string' || !path.isAbsolute(root.path) || root.path.length > 4096 || /[\x00-\x1f\x7f]/.test(root.path)
-            || path.resolve(root.path) === path.parse(root.path).root
+            || path.resolve(root.path) === path.parse(path.resolve(root.path)).root
             || !Array.isArray(root.users) || root.users.length > 128
             || root.users.some(user => typeof user !== 'string' || !user.trim() || user.length > 128 || /[\x00-\x1f\x7f]/.test(user))
             || new Set(root.users).size !== root.users.length) invalid();
