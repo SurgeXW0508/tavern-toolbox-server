@@ -16,7 +16,9 @@ const policy = { schemaVersion: 1, core: { allowedOrigins: ['https://example.inv
     network: { enabled: true, transport: 'direct', destinationPolicy: 'allowlist-only', allowlist: ['img.example.com'] } };
 async function setup(t, options = {}) {
     const dataRoot = await mkdtemp(path.join(tmpdir(), 'ttb-policy-'));
-    t.after(() => rm(dataRoot, { recursive: true, force: true }));
+    // Windows may briefly report ENOTEMPTY while nested fixture deletions settle.
+    t.after(() => rm(dataRoot, { recursive: true, force: true,
+        maxRetries: process.platform === 'win32' ? 3 : 0, retryDelay: 50 }));
     const file = path.join(dataRoot, 'tavern-toolbox-server.config.json');
     await writeFile(file, JSON.stringify(policy));
     const config = await loadPolicy({ dataRoot });
