@@ -1,6 +1,7 @@
+import { removeAfterTests } from './fixtures/storage.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile, unlink } from 'node:fs/promises';
+import { mkdtemp, writeFile, unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { randomBytes, createHash } from 'node:crypto';
@@ -15,7 +16,7 @@ async function harness(t) {
   const sources = createAudioSources(config, {}); await sources.definition.initialize();
   const library = createAudioLibrary(config, sources.assets); await library.definition.initialize();
   const alice = { userRoot: path.join(root, 'alice'), contextId: 'alice' }, bob = { userRoot: path.join(root, 'bob'), contextId: 'bob' };
-  t.after(async () => { await library.definition.shutdown(); await sources.definition.shutdown(); await rm(root, { recursive: true, force: true }); });
+  t.after(async () => { await library.definition.shutdown(); await sources.definition.shutdown(); removeAfterTests(root); });
   async function asset(context = alice, n = 0) {
     const store = await sources.assets.store(context), id = randomBytes(24).toString('base64url'), bytes = Buffer.alloc(64, n % 255);
     await writeFile(store.file(id), bytes);
@@ -105,7 +106,7 @@ test('Audio deletion and metadata edit share the user coordinator: no suspended 
 
 test('native Library controls require authenticated user, exact context/protocol, Origin/CSRF and bounded bodies; responses/logs contain no private paths or titles', async t => {
   const { default: express } = await import('express'), { once } = await import('node:events'), { createCore } = await import('../src/core.js');
-  const root = await mkdtemp(path.join(tmpdir(), 'ttb-library-http-')); t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await mkdtemp(path.join(tmpdir(), 'ttb-library-http-')); removeAfterTests(root);
   const logs = [], origin = 'https://example.com';
   const core = await createCore({ logger: { info: item => logs.push(item) }, policyOptions: { configPath: '/fixture', read: async () => JSON.stringify({ schemaVersion: 1, core: { allowedOrigins: [origin] } }) } }); t.after(() => core.shutdown());
   const app = express(); app.use(express.json()); app.use((req, _res, next) => { const user = req.headers['x-test-user']; if (user) req.user = { profile: { handle: user, enabled: true }, directories: { root: path.join(root, user) } }; req.session = { csrfToken: 'fixture' }; next(); });

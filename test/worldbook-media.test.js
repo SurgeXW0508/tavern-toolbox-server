@@ -1,6 +1,7 @@
+import { removeAfterTests } from './fixtures/storage.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -32,8 +33,8 @@ async function fixture(t) {
   t.after(async () => {
     await worldbook.definition.shutdown();
     await media.definition.shutdown();
-    await rm(root, { recursive: true, force: true });
-    await rm(otherRoot, { recursive: true, force: true });
+    removeAfterTests(root);
+    removeAfterTests(otherRoot);
   });
   const store = await worldbook.store(context);
   const core = (action, data) =>

@@ -37,7 +37,7 @@ export function attachWorldbookRoutes(router, { worldbook, registry, config, sen
             if (['runtime', 'command', 'media-command', 'video-command', 'video-read', 'video-operation'].includes(operation) && !mutationGate(req, config.policy.core.allowedOrigins))
                 fail('CSRF_REJECTED');
             const media = operation.startsWith('media-'), video = operation.startsWith('video-'), relation = media || video;
-            const cap = (await registry.snapshot(context)).capabilities.find((row) => row.id === (video ? 'worldbook.video' : media ? 'worldbook.media' : 'worldbook.core')),
+            const cap = await registry.capability(context, (video ? 'worldbook.video' : media ? 'worldbook.media' : 'worldbook.core')),
                 feature = cap?.operations.find((row) => row.id === (relation ? operation.slice(6) : operation));
             if (cap?.moduleId !== (video ? 'worldbook-video' : media ? 'worldbook-media' : 'worldbook') || feature?.available !== true)
                 fail(feature?.reasonCode || cap?.reasonCode || 'WORLDBOOK_UNAVAILABLE');

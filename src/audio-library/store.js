@@ -267,14 +267,15 @@ export function createAudioLibrary(config, assets) {
         }
     }
     // Product metadata is not an Asset reference. Foundation only emits a deletion event.
-    const unobserve = assets.onDelete(async (context, id) => {
+    let unobserve;
+    async function onAssetDeleted(context, id) {
         try {
             const item = await store(context);
             item.remove(id);
         } catch {
             /* List recovery prunes dangling metadata; never block Foundation deletion. */
         }
-    });
+    }
     async function ready(context) {
         return [await store(context), await assets.store(context)];
     }
@@ -438,6 +439,7 @@ export function createAudioLibrary(config, assets) {
             ],
             initialize: async () => {
                 ({ DatabaseSync } = await import('node:sqlite'));
+                unobserve ??= assets.onDelete(onAssetDeleted);
             },
             health: async (context) => {
                 try {
@@ -452,7 +454,7 @@ export function createAudioLibrary(config, assets) {
             },
             shutdown: async () => {
                 stopped = true;
-                unobserve();
+                unobserve?.();
                 await assets.readSessions.drain('library:');
                 for (const pending of stores.values()) {
                     try {

@@ -1,6 +1,7 @@
+import { removeAfterTests } from './fixtures/storage.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, cp, mkdir } from 'node:fs/promises';
+import { mkdtemp, cp, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -10,7 +11,7 @@ import { emptyOutfit, validateOutfit, outfitReferenceGroups } from '../src/busin
 
 async function root(t) {
     const dir = await mkdtemp(path.join(tmpdir(), 'ttb-business-'));
-    t.after(() => rm(dir, { recursive: true, force: true }));
+    removeAfterTests(dir);
     return dir;
 }
 const sample = () => ({ assets: [

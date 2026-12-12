@@ -1,6 +1,7 @@
+import { removeAfterTests, fixtureLink } from './fixtures/storage.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, mkdir, readFile, writeFile, readdir, unlink, utimes, symlink, stat } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, writeFile, readdir, unlink, utimes, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { Readable, Writable } from 'node:stream';
@@ -34,10 +35,10 @@ function sink() {
 }
 async function harness(t, override = {}, options = {}) {
     const directory = await mkdtemp(path.join(tmpdir(), 'ttb-audio-assets-'));
-    t.after(() => rm(directory, { recursive: true, force: true }));
+    removeAfterTests(directory);
     const config = { policy: validatePolicy({ ...document, ...override }) };
     let calls = 0, mode = 'valid', began, stalled;
-    const started = new Promise(resolve => { began = resolve; });
+    let started;
     const audio = createAudio(config, { resolver, open: async (...args) => {
         calls++; if (options.open) return options.open(...args);
         if (mode === 'fail') throw new Error('unavailable');
@@ -53,7 +54,10 @@ async function harness(t, override = {}, options = {}) {
     const sources = createAudioSources(config, audio); await sources.definition.initialize();
     t.after(() => sources.definition.shutdown()); t.after(() => audio.definition.shutdown());
     const alice = { userRoot: path.join(directory, 'alice'), contextId: 'alice' }, bob = { userRoot: path.join(directory, 'bob'), contextId: 'bob' };
-    return { directory, config, audio, sources, alice, bob, started, calls: () => calls, mode: value => { mode = value; },
+    return { directory, config, audio, sources, alice, bob, get started() { return started; }, calls: () => calls, mode: value => {
+            mode = value;
+            if (value === 'stalled') started = new Promise(resolve => { began = resolve; });
+        },
         assetFile: id => path.join(alice.userRoot, 'tavern-toolbox-server/audio-assets-v1/originals', id + '.audio'),
         resume: () => { stalled.push(bytes.subarray(8)); stalled.push(null); },
         staging: path.join(alice.userRoot, 'tavern-toolbox-server/audio-assets-v1/staging') };
@@ -121,7 +125,7 @@ test('Remote → Local preserves identity/path; native 200/206/416 uses disk wit
     }
     assert.equal(h.calls(), 1); await assert.rejects(restarted.stream(h.alice, source.sourceId, 'bytes=0-1,3-4', sink(), signal()), { code: 'UNSUPPORTED_RANGE' });
     assert.deepEqual(await restarted.read(h.alice, source.sourceId), local);
-    assert.equal((await stat(h.assetFile(local.localAssetId))).mode & 0o777, 0o600);
+    if (process.platform !== 'win32') assert.equal((await stat(h.assetFile(local.localAssetId))).mode & 0o777, 0o600);
 });
 
 test('same Source concurrent clients single-flight; repeated Localize is idempotent; distinct Sources digest-deduplicate', async t => {
@@ -196,7 +200,7 @@ test('cancel and shutdown abort staging, release Audio budget, retain completed 
     assert.equal((await h.sources.read(h.alice, source.sourceId)).backend, 'remote'); assert.equal((await h.sources.read(h.alice, complete.sourceId)).backend, 'local');
     assert.deepEqual(await readdir(h.staging), []); h.mode('valid'); assert.equal((await localize(h, source)).state, 'completed');
     const other = (await h.sources.create(h.alice, url + '&restart=1')).source; h.mode('stalled');
-    await h.sources.localize(h.alice, other.sourceId, 0); await new Promise(resolve => setTimeout(resolve, 10));
+    await h.sources.localize(h.alice, other.sourceId, 0); await h.started;
     await h.sources.definition.shutdown(); assert.deepEqual(await readdir(h.staging), []);
     const restarted = createAudioSources(h.config, h.audio); await restarted.definition.initialize(); t.after(() => restarted.definition.shutdown());
     assert.equal((await restarted.read(h.alice, other.sourceId)).backend, 'remote');
@@ -219,10 +223,11 @@ test('concurrent Source switch/release/delete veto stale localization commit; no
 });
 
 test('abandoned localization lease aborts and frees staging/budget without Server restart', async t => {
-    t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: Date.now() });
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
     const h = await harness(t); const source = (await h.sources.create(h.alice, url)).source;
     h.mode('stalled'); const job = await h.sources.localize(h.alice, source.sourceId, 0); await h.started;
     t.mock.timers.tick(46000);
+    t.mock.timers.reset();
     assert.equal((await finish(h.sources, h.alice, job)).state, 'cancelled'); assert.deepEqual(await readdir(h.staging), []);
     assert.equal((await h.sources.read(h.alice, source.sourceId)).backend, 'remote');
     h.mode('valid'); assert.equal((await localize(h, source)).state, 'completed');
@@ -273,7 +278,7 @@ test('missing, truncated, same-size corruption and symlink fail Local without Ne
         else if (kind === 'size') await writeFile(file, bytes.subarray(0, 9));
         else if (kind === 'digest') { const changed = Buffer.from(bytes); changed[20] ^= 1; await writeFile(file, changed);
             assert.equal((await h.sources.assets.check(h.alice, current.localAssetId, signal())).health, 'corrupt'); }
-        else { await unlink(file); await symlink('/etc/passwd', file); }
+        else { await unlink(file); if (!await fixtureLink(t, '/etc/passwd', file)) continue; }
         const calls = h.calls(); await assert.rejects(h.sources.stream(h.alice, source.sourceId, undefined, sink(), signal()), { code: 'AUDIO_ASSET_UNHEALTHY' });
         assert.equal(h.calls(), calls); assert.equal((await h.sources.read(h.alice, source.sourceId)).backend, 'local');
         const repaired = await localize(h, current, h.alice, true); assert.equal(repaired.state, 'completed'); current = repaired.source;
@@ -307,7 +312,7 @@ test('stale staging recovery is directory/name bounded; pending complete commit 
     await writeFile(path.join(h.staging, stale), 'partial'); await utimes(path.join(h.staging, stale), old, old);
     await writeFile(path.join(h.staging, recent), 'recent'); await writeFile(path.join(h.staging, 'keep.txt'), 'outside naming');
     const external = path.join(h.directory, 'external.part'); await writeFile(external, 'do not delete');
-    await symlink(external, path.join(h.staging, 'y'.repeat(32) + '.part'));
+    const linked = await fixtureLink(t, external, path.join(h.staging, 'y'.repeat(32) + '.part'));
     const db = new DatabaseSync(path.join(root, 'metadata.sqlite')), id = 'a'.repeat(32), incomplete = 'b'.repeat(32), stageId = 'c'.repeat(32);
     const digest = createHash('sha256').update(bytes).digest('hex');
     db.prepare("INSERT INTO assets VALUES (?, ?, 'audio/mpeg', ?, ?, 'pending', 'healthy', ?)").run(id, digest, bytes.length, Date.now(), stageId);
@@ -317,7 +322,8 @@ test('stale staging recovery is directory/name bounded; pending complete commit 
     const restarted = createAudioSources(h.config, h.audio); await restarted.definition.initialize(); t.after(() => restarted.definition.shutdown());
     const page = await restarted.assets.list(h.alice); assert.equal(page.summary.count, 1); assert.equal(page.assets[0].assetId, id); assert.equal(page.summary.orphan, 1);
     const remains = await readdir(h.staging); assert(!remains.includes(stale)); assert(remains.includes(recent)); assert(remains.includes('keep.txt'));
-    assert(remains.includes('y'.repeat(32) + '.part')); assert.equal(await readFile(external, 'utf8'), 'do not delete');
+    if (linked) assert(remains.includes('y'.repeat(32) + '.part'));
+    assert.equal(await readFile(external, 'utf8'), 'do not delete');
     assert.equal((await restarted.assets.check(h.alice, id, signal())).health, 'healthy');
 });
 
@@ -335,7 +341,7 @@ test('localization shares Audio approval/profile/budget and never Image slots; d
 });
 
 test('native Local routes require ST session, hide metadata/logs, use 206, protect controls and lookup never creates', async t => {
-    const directory = await mkdtemp(path.join(tmpdir(), 'ttb-audio-routes-')); t.after(() => rm(directory, { recursive: true, force: true })); const logs = [];
+    const directory = await mkdtemp(path.join(tmpdir(), 'ttb-audio-routes-')); removeAfterTests(directory); const logs = [];
     const core = await createCore({ logger: { info: x => logs.push(x), error: x => logs.push(x) },
         policyOptions: { configPath: path.join(directory, 'policy.json'), read: async () => JSON.stringify(document) }, audioOptions: { resolver, open: async () => response() } });
     t.after(() => core.shutdown());

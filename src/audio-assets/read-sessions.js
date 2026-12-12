@@ -13,10 +13,20 @@ const fingerprint = value => createHash('sha256').update(JSON.stringify(value)).
 export class AudioReadSessions {
     constructor({ now = () => performance.now() } = {}) {
         this.now = now; this.sessions = new Map(); this.active = new Set(); this.closed = false;
-        this.timer = setInterval(() => this.sweep(), BROWSE_TTL_MS); this.timer.unref();
+        this.timer = null;
+    }
+    updateTimer() {
+        if (!this.sessions.size || this.closed) {
+            clearInterval(this.timer);
+            this.timer = null;
+        } else if (!this.timer) {
+            this.timer = setInterval(() => this.sweep(), BROWSE_TTL_MS);
+            this.timer.unref();
+        }
     }
     sweep() {
         for (const [id, entry] of this.sessions) if (this.now() >= entry.expires) this.sessions.delete(id);
+        this.updateTimer();
     }
     async read(context, { key, cursor, capture, build, checkPage, view, signal, complete = false }) {
         if (this.closed) fail('AUDIO_ASSET_UNAVAILABLE');
@@ -66,20 +76,23 @@ export class AudioReadSessions {
                 while (owned.length >= 2) this.sessions.delete(owned.shift()[0]);
                 while (this.sessions.size >= 8) this.sessions.delete(this.sessions.keys().next().value);
                 this.sessions.set(token, entry);
+                this.updateTimer();
             }
             return structuredClone(view(entry, offset, complete ? null : offset + 50 < entry.rows.length ? `${offset + 50}~${token}` : null, token, complete));
         } finally {
             clearTimeout(timer); signal?.removeEventListener('abort', abort); this.active.delete(active); release();
+            this.updateTimer();
         }
     }
     async drain(prefix) {
         for (const [id, entry] of this.sessions) if (entry.key.startsWith(prefix)) this.sessions.delete(id);
+        this.updateTimer();
         const pending = [...this.active].filter(entry => entry.key.startsWith(prefix));
         for (const entry of pending) entry.controller.abort();
         await Promise.all(pending.map(entry => entry.done));
     }
     async close() {
-        this.closed = true; clearInterval(this.timer); this.sessions.clear();
+        this.closed = true; this.sessions.clear(); this.updateTimer();
         for (const entry of this.active) entry.controller.abort();
         await Promise.all([...this.active].map(entry => entry.done));
     }

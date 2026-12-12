@@ -1,3 +1,4 @@
+import { readJsonBody } from '../transport/json-body.js';
 import { mutationGate } from '../security.js';
 import { AiConnectionFailure } from './store.js';
 export function attachAiConnectionRoutes(router,{aiConnections,registry,config,send,failure}) {
@@ -7,14 +8,12 @@ export function attachAiConnectionRoutes(router,{aiConnections,registry,config,s
         try {
             if(req.get('X-TTB-Protocol')!=='1.0')fail('PROTOCOL_INCOMPATIBLE');
             if(req.get('X-TTB-Context')!==context.contextId)fail('CONTEXT_CHANGED');
-            const capability=(await registry.snapshot(context)).capabilities.find(c=>c.id==='ai.connections');
+            const capability=await registry.capability(context, 'ai.connections');
             if(capability?.state!=='ready'||!capability.operations.find(o=>o.id===operation)?.available)fail('AI_STORE_UNAVAILABLE');
             let body=req.body;
             if(operation!=='read') {
                 if(!mutationGate(req,config.policy.core.allowedOrigins))fail('CSRF_REJECTED');
-                if(!/^application\/json(?:\s*;|\s*$)/i.test(req.headers['content-type']||''))fail('INVALID_REQUEST');
-                if(body===undefined){const chunks=[];let bytes=0;for await(const chunk of req){bytes+=chunk.length;if(bytes>65536)fail('INVALID_REQUEST');chunks.push(chunk);}try{body=JSON.parse(Buffer.concat(chunks).toString('utf8'));}catch{fail('INVALID_REQUEST');}}
-                if(Buffer.byteLength(JSON.stringify(body)||'')>65536)fail('INVALID_REQUEST');
+                body = await readJsonBody(req, 65536, fail);
             }
             const result=await aiConnections[operation](context,body);
             return send(res,200,result,requestId,true,3*1024*1024);

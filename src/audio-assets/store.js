@@ -1,3 +1,4 @@
+import { syncDirectory } from '../sync-directory.js';
 import { AudioAssetFailure } from './errors.js';
 import path from 'node:path';
 import { constants } from 'node:fs';
@@ -25,7 +26,6 @@ async function directory(file) {
     if (!info.isDirectory() || info.isSymbolicLink()) fail('AUDIO_ASSET_STORE_UNAVAILABLE');
     await chmod(file, 0o700);
 }
-async function syncDirectory(file) { const handle = await open(file, 'r'); try { await handle.sync(); } finally { await handle.close(); } }
 async function safeUnlink(file) {
     try { const info = await lstat(file); if (!info.isFile() || info.isSymbolicLink()) fail('AUDIO_ASSET_DATA_INVALID'); await unlink(file); }
     catch (error) { if (!missing(error)) throw error; }

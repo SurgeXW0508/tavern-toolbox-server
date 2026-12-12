@@ -1,3 +1,4 @@
+import { syncDirectory } from '../sync-directory.js';
 import { lstat, readFile, open, rename, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
@@ -60,7 +61,7 @@ export function createNetworkPolicy(config, network, { persist } = {}) {
                 lstat(location.path), lstat(path.dirname(location.path)), readFile(location.path, 'utf8'),
             ]);
             if (!file.isFile() || file.isSymbolicLink() || file.nlink !== 1 || !(file.mode & 0o222)
-                || !directory.isDirectory() || !(directory.mode & 0o222) || !(directory.mode & 0o111))
+                || !directory.isDirectory() || !(directory.mode & 0o222) || (process.platform !== 'win32' && !(directory.mode & 0o111)))
                 return 'POLICY_READ_ONLY';
             if (current !== raw) return 'POLICY_CHANGED_EXTERNALLY';
             return null;
@@ -86,19 +87,15 @@ export function createNetworkPolicy(config, network, { persist } = {}) {
             try { await file.writeFile(contents, 'utf8'); await file.sync(); }
             finally { await file.close(); }
         };
-        const syncDirectory = async () => {
-            const directory = await open(parent, 'r');
-            try { await directory.sync(); } finally { await directory.close(); }
-        };
         try {
             await stage(nextPath, nextRaw);
             await stage(oldPath, raw);
             if (await writableReason()) fail('POLICY_CONFLICT');
             await rename(nextPath, location.path); replaced = true;
-            await syncDirectory();
+            await syncDirectory(parent);
             activate();
         } catch (error) {
-            if (replaced) { await rename(oldPath, location.path); await syncDirectory(); }
+            if (replaced) { await rename(oldPath, location.path); await syncDirectory(parent); }
             throw error;
         } finally {
             await unlink(nextPath).catch(() => {});

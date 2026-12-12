@@ -81,7 +81,7 @@ async function host(core) {
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
     return { server, dataRoot, url: `http://127.0.0.1:${server.address().port}`,
-        close: async () => { await new Promise(resolve => server.close(resolve)); await rm(dataRoot, { recursive: true, force: true }); } };
+        close: async () => { await new Promise(resolve => server.close(resolve)); await core.shutdown(); await rm(dataRoot, { recursive: true, force: true }); } };
 }
 
 async function sillyTavernHost(core) {
@@ -113,7 +113,7 @@ async function sillyTavernHost(core) {
     const server = app.listen(0, '127.0.0.1');
     await once(server, 'listening');
     return { observed, dataRoot, url: `http://127.0.0.1:${server.address().port}/api/plugins/tavern-toolbox-server`,
-        close: async () => { await new Promise(resolve => server.close(resolve)); await rm(dataRoot, { recursive: true, force: true }); } };
+        close: async () => { await new Promise(resolve => server.close(resolve)); await core.shutdown(); await rm(dataRoot, { recursive: true, force: true }); } };
 }
 
 async function request(url, route = '/status', { user = 'alice', method = 'GET', protocol, headers = {}, body } = {}) {

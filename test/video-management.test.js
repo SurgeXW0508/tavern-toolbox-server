@@ -1,6 +1,7 @@
+import { removeAfterTests } from './fixtures/storage.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -16,7 +17,7 @@ async function setup(t) {
     const policy = validatePolicy({ schemaVersion: 1, core: { allowedOrigins: ['https://example.invalid'] }, video: { roots: [{ key: 'clips', label: 'Clips', path: source, users: ['alice'] }] } });
     const context = { userRoot: path.join(root, 'alice'), userHandle: 'alice', contextId: 'a'.repeat(32) }; await mkdir(context.userRoot);
     const video = createVideo({ policy }, { media: { metadata: async () => ({ kind: 'image' }), health: async () => ({ original: 'healthy' }) } }); await video.definition.initialize();
-    t.after(async () => { await video.close(); await rm(root, { recursive: true, force: true }); });
+    t.after(async () => { await video.close(); removeAfterTests(root); });
     const page = await video.browse(context, { rootKey: 'clips' });
     const row = await video.register(context, { candidateId: page.entries.find(row => row.name === 'clip.mp4').id, operationId: randomUUID(), title: 'Clip' });
     return { root, source, bytes, video, context, row, page, policy, id: row.mediaRef.assetId };
@@ -54,7 +55,7 @@ test('Poster references survive removal of root permission and protect data even
     const noData = { ...h.context, userRoot: path.join(h.root, 'empty') }; assert.deepEqual(await disabled.posterReferenceProvider.enumerate(noData), []);
 });
 test('Schema 1 adds poster/progress/command tables atomically without changing registered identities', async t => {
-    const root = await mkdtemp(path.join(tmpdir(), 'video-migration-')); t.after(() => rm(root, { recursive: true, force: true }));
+    const root = await mkdtemp(path.join(tmpdir(), 'video-migration-')); removeAfterTests(root);
     const folder = path.join(root, 'tavern-toolbox-server/video-v1'); await mkdir(folder, { recursive: true });
     const db = new DatabaseSync(path.join(folder, 'metadata.sqlite')), id = randomUUID();
     db.exec('CREATE TABLE videos(id TEXT PRIMARY KEY,title TEXT,root_key TEXT,locator TEXT,fingerprint TEXT,mime TEXT,byte_size INTEGER,source_revision INTEGER,metadata_revision INTEGER,created_at INTEGER,UNIQUE(root_key,locator)); CREATE TABLE receipts(operation_id TEXT PRIMARY KEY,request_hash TEXT,video_id TEXT,created_at INTEGER); PRAGMA user_version=1;');
@@ -82,7 +83,7 @@ test('Discovery admission is independent from two viewers; operation budget is b
     assert.equal((await h.video.progress(h.context,h.id,null)).revision,0);
 });
 test('A failed schema 1 to 2 migration rolls back all DDL and preserves the original row and schema', async t => {
-    const root = await mkdtemp(path.join(tmpdir(),'video-migration-fail-'));t.after(()=>rm(root,{recursive:true,force:true}));
+    const root = await mkdtemp(path.join(tmpdir(),'video-migration-fail-'));removeAfterTests(root);
     const folder=path.join(root,'tavern-toolbox-server/video-v1');await mkdir(folder,{recursive:true});const file=path.join(folder,'metadata.sqlite');
     const db=new DatabaseSync(file),id=randomUUID();
     db.exec('CREATE TABLE videos(id TEXT PRIMARY KEY,title TEXT,root_key TEXT,locator TEXT,fingerprint TEXT,mime TEXT,byte_size INTEGER,source_revision INTEGER,metadata_revision INTEGER,created_at INTEGER); CREATE TABLE receipts(operation_id TEXT PRIMARY KEY,request_hash TEXT,video_id TEXT,created_at INTEGER); PRAGMA user_version=1;');

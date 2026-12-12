@@ -137,7 +137,7 @@ class SourceStore {
     close() { this.db.close(); }
 }
 
-export function createAudioSources(config, audio) {
+export function createAudioSources(config, audio, { managedAssets = false } = {}) {
     const stores = new Map(), failures = new Map();
     let DatabaseSync, runtimeError = null, stopped = false;
     async function store(context) {
@@ -160,14 +160,26 @@ export function createAudioSources(config, audio) {
     const jobView = job => ({ jobId: job.id, sourceId: job.sourceId, state: job.state,
         receivedBytes: job.bytes, totalBytes: job.total, code: job.code, details: job.details,
         ...(job.source ? { source: job.source } : {}) });
+    let timer, due;
+    function scheduleSweep() {
+        if (stopped || !jobs.size) return;
+        const delay = active.size ? 1000 : Math.max(1,
+            Math.min(...Array.from(jobs.values(), job => job.updated + JOB_TTL)) - Date.now());
+        const next = Date.now() + delay;
+        if (timer && due <= next) return;
+        clearTimeout(timer);
+        due = next;
+        timer = setTimeout(() => { timer = null; sweep(); }, delay);
+        timer.unref();
+    }
     function sweep() {
         const now = Date.now();
         for (const [id, job] of jobs) {
-            if (terminal(job) && job.updated < now - JOB_TTL) jobs.delete(id);
+            if (terminal(job) && job.updated <= now - JOB_TTL) jobs.delete(id);
             else if (!terminal(job) && (job.lease < now || job.created < now - 2 * 60 * 60 * 1000)) job.controller.abort();
         }
+        scheduleSweep();
     }
-    const timer = setInterval(sweep, 1000); timer.unref();
     async function enrich(context, source) {
         if (!source.localAssetId) return { ...source, asset: null };
         try { return { ...source, asset: await assets.read(context, source.localAssetId) }; }
@@ -208,6 +220,7 @@ export function createAudioSources(config, audio) {
         } finally {
             if (stage) await item.discard(stage).catch(() => {});
             job.updated = Date.now(); job.state = finalState; active.delete(key(context, row.source_id));
+            scheduleSweep();
         }
     }
     const service = {
@@ -223,7 +236,7 @@ export function createAudioSources(config, audio) {
             initialize: async () => {
                 try { ({ DatabaseSync } = await import('node:sqlite')); }
                 catch { runtimeError = 'AUDIO_SOURCE_RUNTIME_UNAVAILABLE'; throw new Error(runtimeError); }
-                await assets.definition.initialize();
+                if (!managedAssets) await assets.definition.initialize();
             },
             health: async context => {
                 try { await store(context); return { state: 'ready', reasonCode: null }; }
@@ -231,7 +244,7 @@ export function createAudioSources(config, audio) {
             },
             shutdown: async () => {
                 stopped = true;
-                clearInterval(timer); for (const job of jobs.values()) if (!terminal(job)) job.controller.abort();
+                clearTimeout(timer); for (const job of jobs.values()) if (!terminal(job)) job.controller.abort();
                 await Promise.all([...jobs.values()].map(job => job.task).filter(Boolean));
                 await assets.close(); jobs.clear(); active.clear();
                 for (const pending of stores.values()) { try { (await pending).close(); } catch {} }
@@ -271,8 +284,10 @@ export function createAudioSources(config, audio) {
         },
         async localize(context, id, revision, repair = false, startSignal) {
             if (startSignal?.aborted) fail('CLIENT_ABORTED');
+            if (stopped) fail('AUDIO_SOURCE_UNAVAILABLE');
             sweep(); const registry = await store(context), item = await assets.store(context);
             return coordinateAudio(context.userRoot, async () => {
+                if (stopped) fail('AUDIO_SOURCE_UNAVAILABLE');
                 if (startSignal?.aborted) fail('CLIENT_ABORTED');
                 const row = registry.get(id);
                 if (!Number.isSafeInteger(revision) || revision !== row.revision) fail('AUDIO_SOURCE_CONFLICT');
@@ -283,11 +298,11 @@ export function createAudioSources(config, audio) {
                     lease: now + LEASE_MS, created: now, updated: now };
                 if (!repair && row.local_asset_id && await item.quick(item.get(row.local_asset_id)) === 'healthy') {
                     job.source = { ...registry.update(id, revision, 'local', row.local_asset_id), asset: await item.view(item.get(row.local_asset_id)) };
-                    job.state = 'completed'; jobs.set(job.id, job); return jobView(job);
+                    job.state = 'completed'; jobs.set(job.id, job); scheduleSweep(); return jobView(job);
                 }
                 const running = [...jobs.values()].filter(job => !terminal(job));
                 if (running.length >= assets.limits.globalConcurrency || running.filter(job => job.userRoot === context.userRoot).length >= assets.limits.perUserConcurrency) fail('RESOURCE_BUSY');
-                jobs.set(job.id, job); active.set(key(context, id), job);
+                jobs.set(job.id, job); active.set(key(context, id), job); scheduleSweep();
                 // Start after returning from the reference lock; downloads and
                 // Asset initialization must never run inside that lock.
                 const abortStart = () => job.controller.abort();

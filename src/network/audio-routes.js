@@ -37,7 +37,7 @@ export function attachAudioRoutes(router, { audio, registry, config, send, failu
                 if (site && !['same-origin', 'none'].includes(site)
                     || origin && !config.policy.core.allowedOrigins.includes(origin)) fail('FORBIDDEN');
             }
-            const capability = (await registry.snapshot(context)).capabilities.find(item => item.id === 'network.remoteAudio');
+            const capability = await registry.capability(context, 'network.remoteAudio');
             if (capability?.moduleId !== 'network-audio' || capability.operations.find(op => op.id === operation)?.available !== true) fail('CAPABILITY_UNAVAILABLE');
             let result;
             if (operation === 'create') {

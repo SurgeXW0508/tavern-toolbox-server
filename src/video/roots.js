@@ -28,7 +28,9 @@ export async function safePath(root, relative, directory = false) {
         const info = await lstat(cursor);
         if (info.isSymbolicLink() || (i < parts.length - 1 || directory) && !info.isDirectory()) fail('VIDEO_SOURCE_UNAVAILABLE');
     }
-    if (await realpath(target) !== target) fail('VIDEO_SOURCE_UNAVAILABLE');
+    const canonical = await realpath(target);
+    if (canonical !== target && !(process.platform === 'win32' && path.relative(canonical, target) === ''))
+        fail('VIDEO_SOURCE_UNAVAILABLE');
     return target;
 }
 export function containerMime(prefix) {

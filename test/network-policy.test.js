@@ -1,6 +1,7 @@
+import { fixtureLink } from './fixtures/storage.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, writeFile, readFile, rm, chmod, symlink, mkdir } from 'node:fs/promises';
+import { mkdtemp, writeFile, readFile, rm, chmod, mkdir } from 'node:fs/promises';
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
 import { tmpdir } from 'node:os';
@@ -105,7 +106,7 @@ test('external, read-only, symlinked or externally changed configuration has no 
     assert.equal((await manager.read(admin)).readOnlyReason, 'POLICY_CHANGED_EXTERNALLY');
     await assert.rejects(manager.mutate(admin, 'remove', { host: original.hosts[0], revision: original.revision }), { code: 'POLICY_CHANGED_EXTERNALLY' });
     await rm(file);
-    const other = path.join(dataRoot, 'other.json'); await writeFile(other, JSON.stringify(policy)); await symlink(other, file);
+    const other = path.join(dataRoot, 'other.json'); await writeFile(other, JSON.stringify(policy)); if (!await fixtureLink(t, other, file)) return;
     const linkConfig = await loadPolicy({ dataRoot });
     assert.equal((await createNetworkPolicy(linkConfig, network).read(admin)).canManage, false);
     assert.deepEqual(JSON.parse(await readFile(other)).network.allowlist, ['img.example.com']);
@@ -176,7 +177,7 @@ test('independent managers cannot acquire or release another active mutation loc
     const revision = (await manager.read(admin)).revision;
     const flight = manager.mutate(admin, 'add', { host: 'first.example.com', includeSubdomains: false, revision });
     try {
-        await entered;
+        await Promise.race([entered, flight.then(() => assert.fail('mutation missed the persistence gate'))]);
         for (let i = 0; i < 2; i++) await assert.rejects(other.mutate(admin, 'add', {
             host: 'second.example.com', includeSubdomains: false, revision,
         }), { code: 'POLICY_BUSY' });

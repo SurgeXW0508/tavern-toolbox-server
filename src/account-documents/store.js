@@ -1,15 +1,7 @@
 import path from 'node:path';
 import { mkdir, chmod, lstat } from 'node:fs/promises';
 import { DocumentFailure } from './validation.js';
-import { outfitSettingsConsumer } from './outfit.js';
-import { discoverySettingsConsumer, discoveryPromptsConsumer } from './worldbook-discovery.js';
-import { advisorSettingsConsumer, oraclePersonasConsumer } from './oracle-advisor.js';
-import { diagnosisSettingsConsumer } from './oracle-diagnosis.js';
-import { correctionSettingsConsumer } from './oracle-correction.js';
-import { lorebookSettingsConsumer } from './oracle-lorebook.js';
-import { evolutionSettingsConsumer } from './oracle-evolution.js';
-import { presetWorkspaceConsumer, presetIdentityConsumer } from './preset-workbench.js';
-import { genesisDocumentConsumers } from '../genesis/consumers.js';
+import { documentConsumers } from '../account-consumers.js';
 
 export { DocumentFailure } from './validation.js';
 const fail = code => { throw new DocumentFailure(code); };
@@ -40,14 +32,7 @@ function migrationChain(consumer, fromVersion) {
     return steps;
 }
 
-// Trusted composition only; no client-controlled registration or storage paths.
-const defaultConsumers = [
-    outfitSettingsConsumer, discoverySettingsConsumer, discoveryPromptsConsumer, advisorSettingsConsumer,
-    oraclePersonasConsumer, diagnosisSettingsConsumer, correctionSettingsConsumer, lorebookSettingsConsumer,
-    evolutionSettingsConsumer, presetWorkspaceConsumer, presetIdentityConsumer, ...genesisDocumentConsumers,
-];
-
-export function createAccountDocuments(config, { consumers = defaultConsumers } = {}) {
+export function createAccountDocuments(config, { consumers = documentConsumers } = {}) {
     const registered = new Map(consumers.map(consumer => [consumer.id, consumer]));
     let DatabaseSync, stopped = false;
     const consumerFor = (id, version) => {

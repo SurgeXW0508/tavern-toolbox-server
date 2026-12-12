@@ -1,6 +1,7 @@
+import { removeAfterTests } from './fixtures/storage.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, unlink, rename, rm, readFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, unlink, rename, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createLocalization } from '../src/localization/index.js';
@@ -10,7 +11,7 @@ import { card } from './localization-fixture.js';
 async function user(t) {
     const userRoot = await mkdtemp(path.join(tmpdir(), 'ttb-localization-'));
     await mkdir(path.join(userRoot, 'characters'));
-    t.after(() => rm(userRoot, { recursive: true, force: true }));
+    removeAfterTests(userRoot);
     return { userRoot };
 }
 const url = 'https://img.example/a.gif?token=do-not-store';

@@ -1,6 +1,7 @@
+import { removeAfterTests } from './fixtures/storage.js';
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, writeFile, rm, rename } from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile, rename } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -87,7 +88,7 @@ async function fixture(t) {
     t.after(async () => {
         for (const api of [relations, worldbook, business, video])
             await api.definition.shutdown();
-        await rm(root, { recursive: true, force: true });
+        removeAfterTests(root);
     });
     let snapshot = await business.commit(context, "outfit", 2, 0, {
         assets: ["item", "wardrobe", "outfit", "kit"].map((kind) =>
