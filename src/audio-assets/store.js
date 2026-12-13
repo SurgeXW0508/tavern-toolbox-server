@@ -10,6 +10,7 @@ import { streamLocalFile, FileTransferFailure } from '../transport/local-file-st
 import { scanAudioRows } from './scan.js';
 import { AUDIO_MIME, singleRange } from '../network/audio-profile.js';
 import { audioSignature, canonicalAudioMime } from './validation.js';
+import { readAudioDurationSeconds } from './duration.js';
 
 export const validAssetId = id => typeof id === 'string' && /^[A-Za-z0-9_-]{32}$/.test(id);
 export const assetPath = id => `/api/plugins/tavern-toolbox-server/v1/audio/assets/${id}/stream`;
@@ -36,6 +37,7 @@ export class AudioAssetStore {
         this.root = path.join(userRoot, 'tavern-toolbox-server', 'audio-assets-v1');
         this.originals = path.join(this.root, 'originals'); this.staging = path.join(this.root, 'staging');
         this.DatabaseSync = DatabaseSync; this.limits = limits; this.references = references;
+        this.durationCache = new Map();
     }
     file(id) { if (!validAssetId(id)) fail('AUDIO_ASSET_NOT_FOUND'); return path.join(this.originals, id + '.audio'); }
     stage(id) { if (!validAssetId(id)) fail('INVALID_REQUEST'); return path.join(this.staging, id + '.part'); }
@@ -96,9 +98,24 @@ export class AudioAssetStore {
         return [this.db.prepare('SELECT total_changes() AS n').get().n,
             this.db.prepare('PRAGMA data_version').get().data_version];
     }
+    async duration(row, health = 'healthy') {
+        if (health !== 'healthy') {
+            this.durationCache.delete(row.asset_id);
+            return null;
+        }
+        const cached = this.durationCache.get(row.asset_id);
+        if (cached && cached.byteSize === row.byte_size && cached.mime === row.mime) return cached.durationSeconds;
+        const durationSeconds = await readAudioDurationSeconds(this.file(row.asset_id), row.mime, row.byte_size);
+        if (this.durationCache.size >= 4096) this.durationCache.clear();
+        this.durationCache.set(row.asset_id, { byteSize: row.byte_size, mime: row.mime, durationSeconds });
+        return durationSeconds;
+    }
     async inventory(records = this.records(), signal) {
-        return scanAudioRows(records, async row => ({ assetId: row.asset_id, mime: row.mime,
-            health: await this.quick(row), playbackPath: assetPath(row.asset_id) }), signal);
+        return scanAudioRows(records, async row => {
+            const health = await this.quick(row);
+            return { assetId: row.asset_id, mime: row.mime,
+                health, durationSeconds: await this.duration(row, health), playbackPath: assetPath(row.asset_id) };
+        }, signal);
     }
     async sameHealth(items, records, signal) {
         const byId = new Map(records.map(row => [row.asset_id, row]));
@@ -245,6 +262,7 @@ export class AudioAssetStore {
             summary: { count: all.length, totalBytes, healthy, corrupt, orphan, quotaBytes: this.limits.quotaBytes, maxBytes: this.limits.maxBytes } };
     }
     async finishDelete(row) {
+        this.durationCache.delete(row.asset_id);
         await safeUnlink(this.file(row.asset_id)); await syncDirectory(this.originals);
         this.db.prepare('DELETE FROM assets WHERE asset_id = ?').run(row.asset_id);
     }
@@ -275,5 +293,5 @@ export class AudioAssetStore {
             }
         };
     }
-    close() { this.db.close(); }
+    close() { this.durationCache.clear(); this.db.close(); }
 }

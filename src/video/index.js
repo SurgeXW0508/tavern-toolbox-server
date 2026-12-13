@@ -6,13 +6,18 @@ import { createReferenceCoordinator } from '../governance/coordination.js';
 import { VideoStore } from './store.js';
 import { VideoDiscovery } from './discovery.js';
 import { VIDEO_DEFAULTS, VIDEO_LIMITS } from './policy.js';
-import { rootFor, openVideo } from './roots.js';
+import { rootFor, openVideo, openSiblingPoster } from './roots.js';
 import { fail, object, uuid, text, integer, aborted } from './validation.js';
 import { streamLocalFile } from '../transport/local-file-stream.js';
 
 export function createVideo(config, { now = Date.now, media, coordinate = createReferenceCoordinator() } = {}) {
-    const policy = config.policy.video || VIDEO_DEFAULTS, discovery = new VideoDiscovery(policy, now);
+    const policy = config.policy.video || VIDEO_DEFAULTS;
     const stores = new Map(), active = new Set(), streams = new Set();
+    const discovery = new VideoDiscovery(policy, now, {
+        onSessionRemoved: sessionId => {
+            for (const entry of streams) if (entry.sessionId === sessionId) entry.controller.abort();
+        },
+    });
     const references = createVideoReferences();
     let DatabaseSync, stopped = false;
     const authorized = context => policy.roots.filter(root => root.users.includes(context.userHandle));
@@ -46,13 +51,17 @@ export function createVideo(config, { now = Date.now, media, coordinate = create
                 reasonCode: stopped ? 'VIDEO_UNAVAILABLE' : config.policy.videoError || (authorized(context).length ? null : 'VIDEO_NOT_CONFIGURED') }),
             capabilities: [
                 ['video.catalog', ['list', 'read', 'presentation', 'update', 'unregister', 'operation', 'references']],
-                ['video.sources', ['roots', 'browse', 'cancel', 'register', 'source']],
+                ['video.sources', ['roots', 'browse', 'cancel', 'register', 'source', 'preview', 'poster']],
                 ['video.playback', ['resolve', 'stream']],
                 ['video.progress', ['read', 'write']],
             ].map(([id, operations]) => ({ id, contract: { major: 1, minMinor: 0, maxMinor: 0 }, operations: operations.map(id => ({ id, available: true })),
                 operationAvailability: () => Object.fromEntries((id === 'video.sources' ? ['browse', 'cancel', 'register', 'source'] : id === 'video.playback' ? ['resolve'] : id === 'video.progress' ? ['write'] : ['presentation', 'update', 'unregister']).map(id =>
                     [id, { available: config.policy.core.allowedOrigins.length > 0, reasonCode: 'ORIGIN_POLICY_MISSING' }])),
-                limits: { ...VIDEO_LIMITS, maxBytes: policy.maxBytes }, constraints: { scope: 'st-user', localOnly: true, automaticGc: false } })),
+                limits: { ...VIDEO_LIMITS, maxBytes: policy.maxBytes }, constraints: {
+                    scope: 'st-user', localOnly: true, automaticGc: false,
+                    ...(id === 'video.catalog' ? { listProgress: true } : {}),
+                    ...(id === 'video.sources' ? { candidateMetadata: true, candidatePreview: true } : {}),
+                } })),
             shutdown: () => service.close(),
         },
         roots(context) { ready(context); return { roots: authorized(context).map(root => ({ rootKey: root.key, label: root.label })) }; },
@@ -120,6 +129,28 @@ export function createVideo(config, { now = Date.now, media, coordinate = create
                 await streamLocalFile({ handle, size: row.byte_size, mime: row.mime, range, head, output, signal: controller.signal });
             } finally { await file?.handle.close(); signal?.removeEventListener('abort', abort); streams.delete(entry); finish(); }
         },
+        async preview(context, candidateId, range, head, output, signal) {
+            ready(context); aborted(signal);
+            if (streams.size >= VIDEO_LIMITS.streamsGlobal || [...streams].filter(item => item.root === context.userRoot).length >= VIDEO_LIMITS.streamsPerUser) fail('RESOURCE_BUSY');
+            const { session, entry: candidate } = discovery.candidate(context, candidateId);
+            const controller = new AbortController(), abort = () => controller.abort(); let finish;
+            const tracked = { root: context.userRoot, sessionId: session.id, candidateId, controller, done: new Promise(resolve => { finish = resolve; }) };
+            streams.add(tracked);
+            signal?.addEventListener('abort', abort, { once: true }); if (signal?.aborted) abort();
+            let file;
+            try {
+                file = await openVideo(policy, context, session.rootKey, candidate.relative, candidate.fingerprint, controller.signal);
+                const { handle, byteSize, mime } = file; file = null;
+                await streamLocalFile({ handle, size: byteSize, mime, range, head, output, signal: controller.signal });
+            } finally { await file?.handle.close(); signal?.removeEventListener('abort', abort); streams.delete(tracked); finish(); }
+        },
+        poster(context, candidateId, signal) {
+            return run(context, signal, async signal => {
+                const { session, entry } = discovery.candidate(context, candidateId);
+                if (!entry.posterRelative) fail('VIDEO_NOT_FOUND');
+                return openSiblingPoster(policy, context, session.rootKey, entry.posterRelative, signal);
+            });
+        },
         async close() {
             stopped = true;
             for (const item of [...active, ...streams]) item.controller.abort();
@@ -139,6 +170,7 @@ export function createVideo(config, { now = Date.now, media, coordinate = create
                 const rows = item.db.prepare('SELECT * FROM videos WHERE poster_asset_id IS NOT NULL LIMIT 5001').all();
                 if (rows.length > 5000) fail('VIDEO_STORE_UNAVAILABLE');
                 return rows.map(row => ({ id: row.id, label: row.title, lifecycle: 'active', revision: row.metadata_revision,
+                    referencedAt: row.created_at,
                     actions: [], references: [{ id: 'poster', label: '视频封面', mediaRef: { provider: 'server', assetId: row.poster_asset_id }, actions: [] }] }));
             }, true);
         } };

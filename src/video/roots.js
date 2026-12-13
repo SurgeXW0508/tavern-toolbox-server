@@ -68,10 +68,46 @@ export async function openVideo(policy, context, key, relative, expected, signal
         const mime = containerMime(prefix.subarray(0, bytesRead));
         if (fingerprint(await handle.stat({ bigint: true })) !== stamp) fail('VIDEO_SOURCE_CHANGED');
         aborted(signal);
-        return { handle, fingerprint: stamp, byteSize: Number(info.size), mime };
+        return { handle, fingerprint: stamp, byteSize: Number(info.size), mime, mtimeMs: Number(info.mtimeNs / 1_000_000n) };
     } catch (error) {
         await handle?.close();
         if (error?.code?.startsWith('VIDEO_') || error?.code === 'CLIENT_ABORTED') throw error;
         fail('VIDEO_SOURCE_UNAVAILABLE');
+    }
+}
+
+const MAX_SIBLING_POSTER_BYTES = 10 * 1024 * 1024;
+function posterImageMime(bytes) {
+    if (bytes.length >= 8 && bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'image/png';
+    if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
+    if (bytes.length >= 12 && bytes.subarray(0, 4).toString('ascii') === 'RIFF' && bytes.subarray(8, 12).toString('ascii') === 'WEBP') return 'image/webp';
+    return null;
+}
+
+export async function openSiblingPoster(policy, context, key, relative, signal) {
+    aborted(signal);
+    const root = rootFor(policy, context, key);
+    let handle;
+    try {
+        const file = await safePath(root, relative);
+        handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+        const info = await handle.stat();
+        if (!info.isFile() || info.size < 12 || info.size > MAX_SIBLING_POSTER_BYTES) fail('VIDEO_POSTER_UNAVAILABLE');
+        const bytes = Buffer.alloc(info.size);
+        let offset = 0;
+        while (offset < bytes.length) {
+            aborted(signal);
+            const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset);
+            if (!bytesRead) fail('VIDEO_POSTER_UNAVAILABLE');
+            offset += bytesRead;
+        }
+        const mime = posterImageMime(bytes);
+        if (!mime) fail('VIDEO_POSTER_UNAVAILABLE');
+        return { bytes, mime };
+    } catch (error) {
+        if (error?.code?.startsWith('VIDEO_') || error?.code === 'CLIENT_ABORTED') throw error;
+        fail('VIDEO_POSTER_UNAVAILABLE');
+    } finally {
+        await handle?.close();
     }
 }

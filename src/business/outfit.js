@@ -177,7 +177,8 @@ export function addedMediaRefs(document, previous) {
 export function outfitReferenceGroups(snapshot) {
     return snapshot.document.assets.filter(asset => asset.mediaRef).map(asset => ({
         id: asset.id, label: asset.name, lifecycle: 'active', revision: snapshot.revision,
+        referencedAt: asset.updatedAt || asset.createdAt || null,
         description: ({ item: '单品', outfit: '穿搭组合', kit: '具体搭配', wardrobe: '场景组' })[asset.kind], actions: ['unlinkGroup'],
-        references: [{ id: 'image', label: '图片', mediaRef: asset.mediaRef, actions: ['replace', 'unlink'] }],
+        references: [{ id: 'image', label: '图片', mediaRef: asset.mediaRef, actions: ['replace', 'unlink'], referencedAt: asset.updatedAt || asset.createdAt || null }],
     }));
 }

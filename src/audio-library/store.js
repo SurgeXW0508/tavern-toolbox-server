@@ -279,6 +279,17 @@ export function createAudioLibrary(config, assets) {
     async function ready(context) {
         return [await store(context), await assets.store(context)];
     }
+    function summarizeDurations(rows) {
+        let totalSeconds = 0;
+        let knownCount = 0;
+        for (const row of rows) {
+            if (typeof row.durationSeconds === 'number' && Number.isFinite(row.durationSeconds) && row.durationSeconds > 0) {
+                totalSeconds += row.durationSeconds;
+                knownCount++;
+            }
+        }
+        return { totalSeconds: Math.round(totalSeconds * 100) / 100, knownCount, totalCount: rows.length };
+    }
     function selectRows(item, records, metadata, query) {
         const all = records.map((row) => ({
             ...row,
@@ -360,6 +371,7 @@ export function createAudioLibrary(config, assets) {
                 total: selected.length,
                 nextCursor: offset + 50 < selected.length ? `${offset + 50}~${snapshot}` : null,
                 snapshot,
+                durationSummary: summarizeDurations(selected),
                 ...cats,
             };
         });
@@ -394,7 +406,7 @@ export function createAudioLibrary(config, assets) {
             },
             checkPage: (rows, signal, data) => assetStore.sameHealth(rows, data.records, signal),
             view: (entry, offset, nextCursor, snapshot, complete) => ({ items: entry.rows.slice(offset, offset + (complete ? 4096 : 50)),
-                total: entry.rows.length, nextCursor, snapshot, ...entry.cats }),
+                total: entry.rows.length, nextCursor, snapshot, durationSummary: summarizeDurations(entry.rows), ...entry.cats }),
         });
     }
     const mutations = ['update', 'observe', 'category'];
@@ -434,6 +446,7 @@ export function createAudioLibrary(config, assets) {
                         retentionLock: false,
                         playback: 'local-only',
                         updates: 'revision-cas',
+                        durationSummary: true,
                     },
                 },
             ],
@@ -473,10 +486,15 @@ export function createAudioLibrary(config, assets) {
         },
         async read(context, id) {
             const [item, assetStore] = await ready(context);
-            return coordinateAudio(context.userRoot, async () => ({
-                ...item.view(item.track(assetStore.get(id).asset_id)),
-                health: await assetStore.quick(assetStore.get(id)),
-            }));
+            return coordinateAudio(context.userRoot, async () => {
+                const row = assetStore.get(id);
+                const health = await assetStore.quick(row);
+                return {
+                    ...item.view(item.track(row.asset_id)),
+                    health,
+                    durationSeconds: await assetStore.duration(row, health),
+                };
+            });
         },
         async update(context, id, value) {
             const [item, assetStore] = await ready(context);

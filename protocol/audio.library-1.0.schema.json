@@ -168,6 +168,17 @@
             "corrupt",
             "unavailable"
           ]
+        },
+        "durationSeconds": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "number",
+              "minimum": 0
+            }
+          ]
         }
       }
     },
@@ -282,6 +293,42 @@
             "audio/wave",
             "audio/x-wav"
           ]
+        },
+        "durationSeconds": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "number",
+              "minimum": 0
+            }
+          ]
+        }
+      }
+    },
+    "durationSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "totalSeconds",
+        "knownCount",
+        "totalCount"
+      ],
+      "properties": {
+        "totalSeconds": {
+          "type": "number",
+          "minimum": 0
+        },
+        "knownCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4096
+        },
+        "totalCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4096
         }
       }
     },
@@ -333,6 +380,9 @@
               "pattern": "^[0-9]{1,4}~[a-f0-9]{16}$"
             }
           ]
+        },
+        "durationSummary": {
+          "$ref": "#/$defs/durationSummary"
         }
       }
     },
@@ -494,6 +544,9 @@
         },
         "nextCursor": {
           "type": "null"
+        },
+        "durationSummary": {
+          "$ref": "#/$defs/durationSummary"
         }
       }
     }

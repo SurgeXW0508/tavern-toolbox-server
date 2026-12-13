@@ -25,13 +25,18 @@ export function attachVideoRoutes(router, { video, registry, config, send, failu
         const disconnect = () => { if (!res.writableEnded) controller.abort(); };
         res.once('close', disconnect);
         try {
-            const streaming = operation === 'stream';
-            if (streaming) {
+            const nativeMedia = operation === 'stream' || operation === 'preview' || operation === 'poster';
+            if (nativeMedia) {
                 const site = req.headers['sec-fetch-site'], origin = req.headers.origin;
                 if (site && !['same-origin', 'none'].includes(site) || origin && !config.policy.core.allowedOrigins.includes(origin)) fail('FORBIDDEN');
-                object(req.query, ['context', 'version'], ['context', 'version']);
-                if (req.query.context !== context.contextId) fail('CONTEXT_CHANGED');
-                if (typeof req.query.version !== 'string' || !/^[1-9]\d{0,9}$/.test(req.query.version)) fail('INVALID_REQUEST');
+                if (operation === 'stream') {
+                    object(req.query, ['context', 'version'], ['context', 'version']);
+                    if (req.query.context !== context.contextId) fail('CONTEXT_CHANGED');
+                    if (typeof req.query.version !== 'string' || !/^[1-9]\d{0,9}$/.test(req.query.version)) fail('INVALID_REQUEST');
+                } else {
+                    object(req.query, ['context'], ['context']);
+                    if (req.query.context !== context.contextId) fail('CONTEXT_CHANGED');
+                }
             } else {
                 if (req.get('X-TTB-Protocol') !== '1.0') fail('PROTOCOL_INCOMPATIBLE');
                 if (req.get('X-TTB-Context') !== context.contextId) fail('CONTEXT_CHANGED');
@@ -40,12 +45,23 @@ export function attachVideoRoutes(router, { video, registry, config, send, failu
             const cap = await registry.capability(context, capability);
             if (cap?.moduleId !== 'video' || !cap.operations.find(row => row.id === (operation === 'readProgress' ? 'read' : operation === 'writeProgress' ? 'write' : operation))?.available) fail('VIDEO_UNAVAILABLE');
             let result;
-            if (streaming) {
+            if (operation === 'stream') {
                 setPrivateHeaders(res); res.setHeader('Cross-Origin-Resource-Policy', 'same-origin'); res.setHeader('Referrer-Policy', 'no-referrer');
                 await video.stream(context, req.params.id, Number(req.query.version), req.headers.range, req.method === 'HEAD', res, controller.signal); return;
             }
+            if (operation === 'preview') {
+                setPrivateHeaders(res); res.setHeader('Cross-Origin-Resource-Policy', 'same-origin'); res.setHeader('Referrer-Policy', 'no-referrer');
+                await video.preview(context, req.params.id, req.headers.range, req.method === 'HEAD', res, controller.signal); return;
+            }
+            if (operation === 'poster') {
+                const image = await video.poster(context, req.params.id, controller.signal);
+                if (res.destroyed || controller.signal.aborted) return;
+                setPrivateHeaders(res); res.setHeader('Cross-Origin-Resource-Policy', 'same-origin'); res.setHeader('Referrer-Policy', 'no-referrer');
+                res.setHeader('Content-Type', image.mime); res.setHeader('Content-Length', String(image.bytes.length));
+                res.status(200).send(image.bytes); return;
+            }
             const input = post ? await body(req, controller.signal) : null;
-            if (operation !== 'list' && !streaming && Object.keys(req.query).length) fail('INVALID_REQUEST');
+            if (operation !== 'list' && !nativeMedia && Object.keys(req.query).length) fail('INVALID_REQUEST');
             if (operation === 'roots') result = video.roots(context);
             else if (operation === 'browse') result = await video.browse(context, input, controller.signal);
             else if (operation === 'cancel') { object(input, ['sessionId'], ['sessionId']); result = video.cancel(context, input.sessionId); }
@@ -88,4 +104,6 @@ export function attachVideoRoutes(router, { video, registry, config, send, failu
     router.post('/v1/video/items/:id/playback', route('resolve', 'video.playback', true));
     // Express GET automatically serves HEAD; minimal host fixtures also support GET.
     router.get('/v1/video/items/:id/stream', route('stream', 'video.playback'));
+    router.get('/v1/video/source-browse/candidates/:id/stream', route('preview', 'video.sources'));
+    router.get('/v1/video/source-browse/candidates/:id/poster', route('poster', 'video.sources'));
 }

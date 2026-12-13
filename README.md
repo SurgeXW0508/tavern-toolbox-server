@@ -1,6 +1,6 @@
 # Tavern Toolbox Server
 
-Current formal baseline is **Server v0.18.1 / Frontend v0.64.0 / Protocol 1.0**.
+Current formal baseline is **Server v0.19.0 / Frontend v0.65.0 / Protocol 1.0**.
 
 Start with [Server contribution rules](AGENTS.md). Architecture, scalability constraints and development rules: [Engineering](docs/ENGINEERING.md). Public wire contracts: [Protocol](protocol/README.md). Domain & security guides: [Business](docs/BUSINESS-COLLECTION.md), [Media & Governance](docs/MEDIA-FOUNDATION.md), [Worldbook](docs/WORLDBOOK.md), [Video](docs/VIDEO.md), [Privacy & Security](docs/PRIVACY-AND-SECURITY.md).
 
@@ -8,22 +8,21 @@ All durable per-ST-user data lives under `<ST user root>/tavern-toolbox-server/`
 
 ## Release notes
 
-Server **v0.18.1**, paired with Frontend **v0.64.0** — Core Route Modularization, Targeted Capability Probes, Lifecycle Hardening & Windows CI Coverage. Protocol **1.0** and all SQLite schemas are unchanged.
+Server **v0.19.0**, paired with Frontend **v0.65.0** — Additive Read-Only Media Extensions, Pre-Pagination Governance Filtering & Materialized Recent Sorting. Protocol **1.0** and all SQLite schemas remain unchanged.
 
-- **Core Composition & Targeted Capability Checks (`src/core.js`, `src/registry.js`)**:
-  - Splits Network, Media, Business, Localization, and Governance HTTP route wiring into dedicated domain route files (`src/network/routes.js`, `src/media/routes.js`, `src/business/routes.js`, `src/localization/routes.js`, `src/governance/routes.js`), keeping `src/core.js` focused on composition, identity, discovery, and lifecycle coordination.
-  - Adds `CapabilityRegistry.capability(context, id)` so business routes probe only their target capability instead of triggering full-snapshot health checks across unrelated user SQLite stores; `/v1/status` preserves full discovery and per-user checks remain uncached.
-- **Lifecycle, Audio Timers & Storage Cleanup (`index.js`, `src/registry.js`, `src/audio-assets/`, `src/audio-sources/`, `src/account-consumers.js`, `src/transport/json-body.js`)**:
-  - Hardens plugin and registry lifecycle: rejects concurrent `init()`, rolls back failed host attachment or failed module acquisition, tracks timed-out initializers with `BudgetExceededError` and `AbortSignal` for single late-settlement cleanup, drains concurrent `shutdown()` cleanly before dependencies, and shuts down initialized modules in reverse initialization order.
-  - Eliminates idle polling timers in `AudioReadSessions` and `audio-sources` job sweeps so timers exist only while browse snapshots or localization jobs are retained; centralizes trusted account consumer registration in `src/account-consumers.js` and shares UTF-8 JSON body limit parsing in `src/transport/json-body.js` across `account.documents`, `account.records`, and `ai.connections`.
-- **Cross-Platform Hardening, Documentation & CI**:
-  - Extracts `src/sync-directory.js` (preserving POSIX directory `fsync` error propagation while handling Windows directory sync), hardens Windows root/8.3 short-alias validation in `src/video/policy.js` and `src/video/roots.js` without weakening symlink or junction checks, adds `AGENTS.md`, aligns `docs/ENGINEERING.md` and `protocol/README.md` with actual tombstone quota and on-demand migration behavior, and adds Windows lifecycle/storage regression coverage in `Candidate CI` alongside full Ubuntu Node 24 checks in `Privacy and Core checks`.
-- **Upgrade & backup order**: stop SillyTavern and take a consistent backup of `<ST user root>/tavern-toolbox-server/` before upgrading to **Server v0.18.1** (compatible with Frontend **v0.64.0**), and refresh all open clients. Protocol 1.0 and all SQLite store schemas remain unchanged; never delete data directories when rolling back code.
-- **Verification scope**: covered by Server unit/SQLite/HTTP suites (`test/runtime.test.js`, `test/video.test.js`, `test/audio-assets.test.js`, `test/network-policy.test.js` and full regressions), all-ref privacy audit, syntax check, Ubuntu Node 24 full CI, and Windows Node 24 lifecycle/storage CI. Real-device NAS smoke acceptance remains separate from local and CI verification.
+- **Image Governance & Media Browse (`src/governance/index.js`, `src/media/store.js`, `src/business/outfit.js`, `src/genesis/media-references.js`, `src/localization/index.js`)**:
+  - Exposes additive read-only `primaryReference` and `lastReferencedAt` summaries on governed image assets and advertises `primaryReference`, `lastReferencedAt`, `animatedFilter`, and `recentSort` in `media.governance` capability constraints so clients negotiate features cleanly without version gates.
+  - Supports pre-pagination `animated=true` (`frame_count > 1`) GIF filtering and `sort=recent` (with optional `preferConsumer` preference) across the full SQLite media store using a single-pass `WITH recent_refs AS MATERIALIZED (...)` CTE so SQLite builds an automatic index (4,000-asset page-1 recent queries drop from ~1,000 ms to ~8 ms) with no extra persistent table or background index.
+- **Video Catalog & Discovery Read-Only Enhancements (`src/video/`, `protocol/video.foundation-1.0.schema.json`)**:
+  - Includes read-only `progress` summaries in `GET /v1/video/items` matched to the current `sourceRevision`, and enriches directory discovery entries with `mtimeMs`, bounded same-directory sibling poster previews (`GET /v1/video/source-browse/candidates/:id/poster`), and authenticated single-Range candidate preview streaming (`GET|HEAD /v1/video/source-browse/candidates/:id/stream`) sharing the existing per-user stream budget and containment checks.
+- **Audio Library Bounded Duration Parsing (`src/audio-assets/duration.js`, `src/audio-library/store.js`, `protocol/audio.library-1.0.schema.json`)**:
+  - Parses bounded container headers (`WAV`/`MP3`/`M4A`/`OGG`/`FLAC`) with size/mtime-keyed memoization and safe `null` fallback to expose read-only `durationSeconds` and `durationSummary` (`{ totalSeconds, knownCount, totalCount }`) without adding background jobs or idle timers.
+- **Upgrade, backward compatibility & backup order**: stop SillyTavern and take a consistent backup of `<ST user root>/tavern-toolbox-server/` before upgrading to **Server v0.19.0**, restart SillyTavern, then upgrade Frontend to **v0.65.0** and refresh all open clients. All existing SQLite schemas, user data directories, and Protocol 1.0 contracts remain intact; older frontends continue working seamlessly against Server v0.19.0.
+- **Verification scope**: covered by full Server unit/SQLite/HTTP suites (`365` passed, `12` POSIX/symlink skipped on Windows, including `test/uiux-readonly-extensions.test.js` and 2,000-row `EXPLAIN QUERY PLAN` performance guard), syntax checks (`91` files), all-ref privacy audit, and cross-repo paired HTTP suites. Large NAS music library first-open timing and concurrent 4-stream candidate preview behavior remain real-device NAS verification items.
 
-## Previous release v0.18.0 — Genesis Workshop Account Storage & Media Reference Protection
+## Previous release v0.18.1 — Core Route Modularization, Targeted Capability Probes & Lifecycle Hardening
 
-Server **v0.18.0**, paired with Frontend **v0.64.0** — registered Genesis Workshop Account Documents (`genesis-runtime-profiles`, `genesis-node-library`, `genesis-catalog`) and Account Records (`genesis-apps`, `genesis-templates`, `genesis-favorites`, `genesis-threads`, derived exact read-only `genesis-thread-index`), atomic App-delete thread cascade, and protected per-thread Genesis media references (`genesisContext`), with Protocol 1.0 and SQLite schemas unchanged. Historical release notes for earlier releases (`v0.2.0`–`v0.17.0`) remain preserved in Git tags and GitHub Releases.
+Server **v0.18.1**, paired with Frontend **v0.64.1** — split domain HTTP routers (`network`, `media`, `business`, `localization`, `governance`) out of `src/core.js`, added targeted `CapabilityRegistry.capability(context, id)` probes, eliminated idle Audio timers, centralized trusted account consumers (`src/account-consumers.js`), and hardened init/shutdown rollback and Windows root/directory handling. Earlier releases (`v0.2.0`–`v0.18.0`) remain preserved in Git tags and GitHub Releases.
 
 ## Capabilities & storage overview
 

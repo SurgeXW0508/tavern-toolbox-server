@@ -183,24 +183,37 @@ export class MediaStore {
 
     // Internal metadata paging. Reference semantics stay in Governance; sets
     // are bound as JSON values, never interpolated SQL or retained snapshots.
-    async browse({ offset, limit, sort = 'newest', includeIds = null, excludeIds = [], search = '', searchIds = [] }) {
-        const orders = { newest: 'created_at DESC,id ASC', oldest: 'created_at ASC,id ASC',
-            largest: 'original_size DESC,id ASC', smallest: 'original_size ASC,id ASC' };
+    async browse({ offset, limit, sort = 'newest', includeIds = null, excludeIds = [], search = '', searchIds = [], animated = false, recentRanks = null, recentTimestamps = null }) {
+        const orders = {
+            newest: 'assets.created_at DESC,assets.id ASC',
+            oldest: 'assets.created_at ASC,assets.id ASC',
+            largest: 'assets.original_size DESC,assets.id ASC',
+            smallest: 'assets.original_size ASC,assets.id ASC',
+            recent: 'CASE WHEN r.rank_key IS NOT NULL THEN 0 ELSE 1 END,r.rank_key DESC,assets.created_at DESC,assets.id ASC',
+        };
         if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 48
-            || !Object.hasOwn(orders, sort) || typeof search !== 'string'
+            || !Object.hasOwn(orders, sort) || typeof search !== 'string' || typeof animated !== 'boolean'
             || !Array.isArray(excludeIds) || !Array.isArray(searchIds)
             || [includeIds, excludeIds, searchIds].some(ids => ids !== null && (!Array.isArray(ids) || ids.some(id => typeof id !== 'string'))))
             throw new MediaFailure('INVALID_REQUEST');
         const clauses = [], values = [];
-        if (includeIds !== null) { clauses.push('id IN (SELECT value FROM json_each(?))'); values.push(JSON.stringify(includeIds)); }
-        if (excludeIds.length) { clauses.push('id NOT IN (SELECT value FROM json_each(?))'); values.push(JSON.stringify(excludeIds)); }
-        if (search) { clauses.push('(instr(lower(id),?)>0 OR id IN (SELECT value FROM json_each(?)))'); values.push(search, JSON.stringify(searchIds)); }
+        if (animated) clauses.push('assets.frame_count > 1');
+        if (includeIds !== null) { clauses.push('assets.id IN (SELECT value FROM json_each(?))'); values.push(JSON.stringify(includeIds)); }
+        if (excludeIds.length) { clauses.push('assets.id NOT IN (SELECT value FROM json_each(?))'); values.push(JSON.stringify(excludeIds)); }
+        if (search) { clauses.push('(instr(lower(assets.id),?)>0 OR assets.id IN (SELECT value FROM json_each(?)))'); values.push(search, JSON.stringify(searchIds)); }
         const where = clauses.length ? ' WHERE ' + clauses.join(' AND ') : '';
+        const useRecent = sort === 'recent';
+        const recentMap = recentRanks && typeof recentRanks === 'object' ? recentRanks
+            : recentTimestamps && typeof recentTimestamps === 'object' ? recentTimestamps : null;
+        // Materialize json_each once so SQLite indexes asset_id instead of re-scanning JSON per asset row.
+        const cte = useRecent ? 'WITH recent_refs AS MATERIALIZED (SELECT key AS asset_id, value AS rank_key FROM json_each(?)) ' : '';
+        const join = useRecent ? ' LEFT JOIN recent_refs AS r ON r.asset_id = assets.id' : '';
+        const recentJson = useRecent ? JSON.stringify(recentMap || {}) : null;
         return this.locked(async () => {
             // Both statements run synchronously within the owned store lock.
             const total = this.db.prepare('SELECT COUNT(*) AS total FROM assets' + where).get(...values).total;
-            const rows = this.db.prepare('SELECT * FROM assets' + where + ' ORDER BY ' + orders[sort] + ' LIMIT ? OFFSET ?')
-                .all(...values, limit, offset);
+            const rows = this.db.prepare(cte + 'SELECT assets.* FROM assets' + join + where + ' ORDER BY ' + orders[sort] + ' LIMIT ? OFFSET ?')
+                .all(...(useRecent ? [recentJson] : []), ...values, limit, offset);
             return { items: rows.map(row => this.info(row)), total, offset, limit, hasMore: offset + limit < total };
         });
     }

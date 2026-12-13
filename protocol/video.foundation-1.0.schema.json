@@ -201,6 +201,40 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 120
+        },
+        "progress": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "positionSeconds",
+                "durationHint",
+                "completed",
+                "updatedAt"
+              ],
+              "properties": {
+                "positionSeconds": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "durationHint": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "completed": {
+                  "type": "boolean"
+                },
+                "updatedAt": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            }
+          ]
         }
       }
     },
@@ -357,6 +391,21 @@
                       "video/mp4",
                       "video/webm"
                     ]
+                  },
+                  "mtimeMs": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "hasSiblingPoster": {
+                    "type": "boolean"
+                  },
+                  "previewPath": {
+                    "type": "string",
+                    "maxLength": 512
+                  },
+                  "posterPreviewPath": {
+                    "type": "string",
+                    "maxLength": 512
                   }
                 }
               },
@@ -672,6 +721,40 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 120
+        },
+        "progress": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "positionSeconds",
+                "durationHint",
+                "completed",
+                "updatedAt"
+              ],
+              "properties": {
+                "positionSeconds": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "durationHint": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "completed": {
+                  "type": "boolean"
+                },
+                "updatedAt": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            }
+          ]
         }
       }
     },

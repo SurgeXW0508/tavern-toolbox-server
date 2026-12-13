@@ -367,6 +367,7 @@ export function createLocalization(media, coordinate = async (_context, work) =>
             return result.document.scopes.map(scope => ({ id: scope.id, label: scope.displayName || '未命名角色',
                 lifecycle: scope.detachedAt ? 'detached' : 'active', revision: result.revision,
                 detachedAt: scope.detachedAt, hostId: scope.hostId,
+                referencedAt: scope.detachedAt || result.updatedAt || scope.createdAt || null,
                 actions: scope.detachedAt ? ['rebind', 'forget', 'forgetGroup'] : ['unlinkGroup'],
                 references: scope.bindings.map((binding, index) => ({ id: binding.locatorKey,
                     label: `图片关联 ${index + 1}`, mediaRef: binding.mediaRef, actions: ['replace', 'unlink'] })),

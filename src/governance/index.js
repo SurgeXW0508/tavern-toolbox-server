@@ -6,10 +6,11 @@ function page(query) {
     const offset = Number(query.offset ?? 0), limit = Number(query.limit ?? 24);
     if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 48
         || typeof (query.search ?? '') !== 'string' || (query.search || '').length > 160
-        || ['consumer', 'provider'].some(key => typeof (query[key] ?? '') !== 'string' || (query[key] || '').length > 160)
+        || ['consumer', 'provider', 'preferConsumer'].some(key => typeof (query[key] ?? '') !== 'string' || (query[key] || '').length > 160)
         || query.state && !states.includes(query.state)
         || query.kind && query.kind !== 'image'
-        || query.sort && !['newest', 'oldest', 'largest', 'smallest'].includes(query.sort)
+        || query.sort && !['newest', 'oldest', 'largest', 'smallest', 'recent'].includes(query.sort)
+        || query.animated && query.animated !== 'true'
         || query.broken && query.broken !== 'true') fail('INVALID_REQUEST');
     return { offset, limit, search: (query.search || '').toLocaleLowerCase() };
 }
@@ -21,6 +22,38 @@ function stateOf(references, complete) {
     if (references.some(ref => ref.lifecycle === 'active')) return 'active';
     if (references.some(ref => ref.lifecycle === 'detached')) return 'detached';
     return complete ? 'unreferenced' : 'unknown';
+}
+function normalizeTimestamp(value) {
+    if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+        const date = new Date(value);
+        return Number.isNaN(date.getTime()) ? null : date.toISOString();
+    }
+    if (typeof value === 'string' && value.trim()) {
+        const parsed = Date.parse(value);
+        return Number.isNaN(parsed) ? null : new Date(parsed).toISOString();
+    }
+    return null;
+}
+function referenceSummary(references) {
+    const primary = references.find(ref => ref.lifecycle === 'active') || references[0] || null;
+    let maxMs = -1;
+    let lastReferencedAt = null;
+    for (const ref of references) {
+        if (!ref.referencedAt) continue;
+        const ms = Date.parse(ref.referencedAt);
+        if (!Number.isNaN(ms) && ms > maxMs) {
+            maxMs = ms;
+            lastReferencedAt = ref.referencedAt;
+        }
+    }
+    return {
+        primaryReference: primary ? {
+            consumerLabel: primary.consumerLabel,
+            groupLabel: primary.groupLabel,
+            label: primary.label,
+        } : null,
+        lastReferencedAt,
+    };
 }
 // Browse/count only: retain empty recovery records and the full analysis used by mutations.
 const browsableGroup = group => group.lifecycle !== 'active' || group.referenceCount > 0;
@@ -50,9 +83,10 @@ export function createGovernance(media, coordinate, { mutations = true } = {}) {
                         fail('REFERENCE_ANALYSIS_INCOMPLETE');
                 }
                 for (const group of result) {
+                    const groupReferencedAt = normalizeTimestamp(group.referencedAt ?? group.updatedAt ?? null);
                     const common = { id: group.id, label: group.label, lifecycle: group.lifecycle, revision: group.revision,
                         description: group.description || '', detachedAt: group.detachedAt || null, hostId: group.hostId || null,
-                        actions: group.actions || [], references: group.references.map(ref => ({ id: ref.id, label: ref.label || '媒体关联', mediaRef: ref.mediaRef, actions: ref.actions || [] })),
+                        actions: group.actions || [], references: group.references.map(ref => ({ id: ref.id, label: ref.label || '媒体关联', mediaRef: ref.mediaRef, actions: ref.actions || [], referencedAt: normalizeTimestamp(ref.referencedAt ?? null) || groupReferencedAt })),
                         providerId: provider.id, consumer: provider.consumer,
                         consumerLabel: provider.label, referenceCount: group.references.length };
                     groups.push(common);
@@ -78,7 +112,7 @@ export function createGovernance(media, coordinate, { mutations = true } = {}) {
         const items = assets.map(asset => {
             const references = byAsset.get(asset.mediaRef.assetId) || [];
             return { ...asset, referenceState: stateOf(references, refs.complete), referenceCount: references.length,
-                consumers: [...new Set(references.map(ref => ref.consumer))] };
+                consumers: [...new Set(references.map(ref => ref.consumer))], ...referenceSummary(references) };
         });
         return { items, refs, byAsset, ids, broken, storage };
     }
@@ -122,11 +156,29 @@ export function createGovernance(media, coordinate, { mutations = true } = {}) {
             }
             const searchIds = bounds.search ? [...byAsset].filter(([, rows]) => rows.some(ref =>
                 [ref.groupLabel, ref.consumerLabel].some(value => value.toLocaleLowerCase().includes(bounds.search)))).map(([id]) => id) : [];
-            const result = await media.browse(context, { ...bounds, sort: query.sort || 'newest', includeIds, excludeIds, searchIds });
+            const preferConsumer = query.preferConsumer || '';
+            const recentRanks = query.sort === 'recent' ? Object.create(null) : null;
+            if (recentRanks) {
+                for (const [assetId, rows] of byAsset) {
+                    const ts = referenceSummary(rows).lastReferencedAt || '';
+                    const preferred = preferConsumer && rows.some(ref => ref.consumer === preferConsumer);
+                    if (preferred) recentRanks[assetId] = ts ? `2|${ts}` : '1|';
+                    else if (ts) recentRanks[assetId] = `0|${ts}`;
+                }
+            }
+            const result = await media.browse(context, {
+                ...bounds,
+                sort: query.sort || 'newest',
+                includeIds,
+                excludeIds,
+                searchIds,
+                animated: query.animated === 'true',
+                recentRanks,
+            });
             return { ...result, items: result.items.map(asset => {
                 const references = byAsset.get(asset.mediaRef.assetId) || [];
                 return { ...asset, referenceState: stateOf(references, refs.complete), referenceCount: references.length,
-                    consumers: [...new Set(references.map(ref => ref.consumer))] };
+                    consumers: [...new Set(references.map(ref => ref.consumer))], ...referenceSummary(references) };
             }), complete: refs.complete, providers: refs.providers };
         },
         async groups(context, query = {}) {
@@ -162,7 +214,8 @@ export function createGovernance(media, coordinate, { mutations = true } = {}) {
             const refs = await analysis(context);
             const references = refs.references.filter(ref => ref.mediaRef.assetId === id);
             const asset = { ...metadata, referenceState: stateOf(references, refs.complete),
-                referenceCount: references.length, consumers: [...new Set(references.map(ref => ref.consumer))] };
+                referenceCount: references.length, consumers: [...new Set(references.map(ref => ref.consumer))],
+                ...referenceSummary(references) };
             return { asset, health: await media.health(context, id), references: slice(references, bounds), complete: refs.complete };
         },
         async group(context, providerId, groupId, query = {}) {
@@ -250,6 +303,14 @@ export function createGovernance(media, coordinate, { mutations = true } = {}) {
             });
         },
     };
-    api.definition.capabilities[0].constraints = { referenceAnalysis: 'consumer-providers', deletion: 'reference-aware', automaticGc: false };
+    api.definition.capabilities[0].constraints = {
+        referenceAnalysis: 'consumer-providers',
+        deletion: 'reference-aware',
+        automaticGc: false,
+        primaryReference: true,
+        lastReferencedAt: true,
+        animatedFilter: true,
+        recentSort: true,
+    };
     return api;
 }

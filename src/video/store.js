@@ -59,9 +59,23 @@ export class VideoStore {
         if (typeof search !== 'string' || search.length > 120) fail('INVALID_REQUEST');
         integer(offset, 0, 5000); integer(limit, 1, 48);
         const args = [JSON.stringify(rootKeys), search];
-        const where = "root_key IN (SELECT value FROM json_each(?)) AND instr(lower(title),lower(?))>0";
-        const total = this.db.prepare(`SELECT COUNT(*) AS n FROM videos WHERE ${where}`).get(...args).n;
-        const items = this.db.prepare(`SELECT * FROM videos WHERE ${where} ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?`).all(...args, limit, offset).map(row => this.view(row));
+        const where = "v.root_key IN (SELECT value FROM json_each(?)) AND instr(lower(v.title),lower(?))>0";
+        const total = this.db.prepare(`SELECT COUNT(*) AS n FROM videos v WHERE ${where}`).get(...args).n;
+        const rows = this.db.prepare(
+            `SELECT v.*, p.position AS progress_position, p.duration AS progress_duration, p.completed AS progress_completed, p.updated_at AS progress_updated_at, p.revision AS progress_revision
+             FROM videos v
+             LEFT JOIN progress p ON p.video_id = v.id AND p.source_revision = v.source_revision
+             WHERE ${where} ORDER BY v.created_at DESC,v.id DESC LIMIT ? OFFSET ?`
+        ).all(...args, limit, offset);
+        const items = rows.map(row => ({
+            ...this.view(row),
+            progress: row.progress_revision != null ? {
+                positionSeconds: row.progress_position,
+                durationHint: row.progress_duration,
+                completed: Boolean(row.progress_completed),
+                updatedAt: row.progress_updated_at,
+            } : null,
+        }));
         return { items, total, offset, limit, hasMore: offset + items.length < total };
     }
     requestHash(value) { return createHash('sha256').update(JSON.stringify(value)).digest('hex'); }

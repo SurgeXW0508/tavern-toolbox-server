@@ -77,7 +77,7 @@ function enumerate(db) {
     if (tablesPresent(db) !== 2) fail('RECORD_STORE_UNAVAILABLE');
     // Include zero-reference threads in the integrity check. Never read records.payload here.
     const rows = db.prepare(`
-        SELECT r.record_id, r.revision, r.schema_version, p.revision AS projected_revision, p.title, p.ref_count,
+        SELECT r.record_id, r.revision, r.schema_version, r.updated_at, p.revision AS projected_revision, p.title, p.ref_count,
                a.message_id, a.attachment_id, a.asset_id
         FROM records r LEFT JOIN genesis_media_threads p ON p.thread_id=r.record_id
         LEFT JOIN genesis_media_refs a ON a.thread_id=r.record_id
@@ -91,7 +91,7 @@ function enumerate(db) {
         }
         let group = groups.get(row.record_id);
         if (!group) {
-            group = { id: row.record_id, label: row.title, lifecycle: 'active', revision: row.revision, references: [], expected: row.ref_count };
+            group = { id: row.record_id, label: row.title, lifecycle: 'active', revision: row.revision, referencedAt: row.updated_at ?? null, references: [], expected: row.ref_count };
             groups.set(row.record_id, group);
         }
         if (row.asset_id !== null) {
