@@ -1,6 +1,6 @@
 # Tavern Toolbox Server
 
-Current formal baseline is **Server v0.19.0 / Frontend v0.65.0 / Protocol 1.0**.
+Current formal baseline is **Server v0.19.1 / Frontend v0.65.3 / Protocol 1.0**.
 
 Start with [Server contribution rules](AGENTS.md). Architecture, scalability constraints and development rules: [Engineering](docs/ENGINEERING.md). Public wire contracts: [Protocol](protocol/README.md). Domain & security guides: [Business](docs/BUSINESS-COLLECTION.md), [Media & Governance](docs/MEDIA-FOUNDATION.md), [Worldbook](docs/WORLDBOOK.md), [Video](docs/VIDEO.md), [Privacy & Security](docs/PRIVACY-AND-SECURITY.md).
 
@@ -8,21 +8,19 @@ All durable per-ST-user data lives under `<ST user root>/tavern-toolbox-server/`
 
 ## Release notes
 
-Server **v0.19.0**, paired with Frontend **v0.65.0** — Additive Read-Only Media Extensions, Pre-Pagination Governance Filtering & Materialized Recent Sorting. Protocol **1.0** and all SQLite schemas remain unchanged.
+Server **v0.19.1**, paired with Frontend **v0.65.3** — Optional Proxy DNS Resolution (`network.dnsResolution: "proxy"`) & Unified Proxy Transport Error Classification. Protocol **1.0** and all SQLite schemas remain unchanged; no frontend update is required.
 
-- **Image Governance & Media Browse (`src/governance/index.js`, `src/media/store.js`, `src/business/outfit.js`, `src/genesis/media-references.js`, `src/localization/index.js`)**:
-  - Exposes additive read-only `primaryReference` and `lastReferencedAt` summaries on governed image assets and advertises `primaryReference`, `lastReferencedAt`, `animatedFilter`, and `recentSort` in `media.governance` capability constraints so clients negotiate features cleanly without version gates.
-  - Supports pre-pagination `animated=true` (`frame_count > 1`) GIF filtering and `sort=recent` (with optional `preferConsumer` preference) across the full SQLite media store using a single-pass `WITH recent_refs AS MATERIALIZED (...)` CTE so SQLite builds an automatic index (4,000-asset page-1 recent queries drop from ~1,000 ms to ~8 ms) with no extra persistent table or background index.
-- **Video Catalog & Discovery Read-Only Enhancements (`src/video/`, `protocol/video.foundation-1.0.schema.json`)**:
-  - Includes read-only `progress` summaries in `GET /v1/video/items` matched to the current `sourceRevision`, and enriches directory discovery entries with `mtimeMs`, bounded same-directory sibling poster previews (`GET /v1/video/source-browse/candidates/:id/poster`), and authenticated single-Range candidate preview streaming (`GET|HEAD /v1/video/source-browse/candidates/:id/stream`) sharing the existing per-user stream budget and containment checks.
-- **Audio Library Bounded Duration Parsing (`src/audio-assets/duration.js`, `src/audio-library/store.js`, `protocol/audio.library-1.0.schema.json`)**:
-  - Parses bounded container headers (`WAV`/`MP3`/`M4A`/`OGG`/`FLAC`) with size/mtime-keyed memoization and safe `null` fallback to expose read-only `durationSeconds` and `durationSummary` (`{ totalSeconds, knownCount, totalCount }`) without adding background jobs or idle timers.
-- **Upgrade, backward compatibility & backup order**: stop SillyTavern and take a consistent backup of `<ST user root>/tavern-toolbox-server/` before upgrading to **Server v0.19.0**, restart SillyTavern, then upgrade Frontend to **v0.65.0** and refresh all open clients. All existing SQLite schemas, user data directories, and Protocol 1.0 contracts remain intact; older frontends continue working seamlessly against Server v0.19.0.
-- **Verification scope**: covered by full Server unit/SQLite/HTTP suites (`365` passed, `12` POSIX/symlink skipped on Windows, including `test/uiux-readonly-extensions.test.js` and 2,000-row `EXPLAIN QUERY PLAN` performance guard), syntax checks (`91` files), all-ref privacy audit, and cross-repo paired HTTP suites. Large NAS music library first-open timing and concurrent 4-stream candidate preview behavior remain real-device NAS verification items.
+- **Proxy DNS Resolution (`src/config.js`, `src/network/destination.js`, `src/network/transport.js`, `src/network/index.js`, `src/network/audio.js`)**:
+  - Adds optional `network.dnsResolution` (`"local"` default, or `"proxy"`). `"proxy"` is permitted only with `transport: "http-proxy"`, `destinationPolicy: "allowlist-only"`, and `allowHttp: false`, forwarding allowlisted HTTPS hostnames via `CONNECT <hostname>:443` while preserving TLS SNI/certificate validation, per-hop redirect allowlist checks, IP-literal `publicUnicast` rejection, and reserved local suffix blocking (`.localhost`, `.local`, `.internal`, `.home.arpa`).
+  - Explicitly distinguishes `pinned-ip` and `proxy-hostname` approved targets with fail-closed transport consistency checks, exposes read-only `constraints.dnsResolution` on `network.remoteFetch` and `network.remoteAudio`, and preserves `dnsResolution` across admin allowlist UI mutations.
+- **Unified Transport Error Classification & Health Isolation (`src/network/transport.js`, `src/network/index.js`, `src/network/relay.js`, `src/network/audio.js`)**:
+  - Preserves classified `NetworkFailure` codes across image and audio layers so dead/rate-limited remote hosts (`CONNECT` `403`/`404`/`429`/`502`/`503`/`504`) and bad upstream TLS certificates report `REMOTE_UNAVAILABLE` without degrading proxy module health, while proxy connection/auth failures (`407`, socket refusal/drop) report `TRANSPORT_UNAVAILABLE` and recover automatically once the proxy returns.
+- **Upgrade, rollback & trust boundary**: back up `<ST user root>/tavern-toolbox-server/` and `tavern-toolbox-server.config.json`, upgrade Server to **v0.19.1**, and optionally add `"dnsResolution": "proxy"` under `network` (keeping `"allowHttp": false`). In `"proxy"` mode, the configured HTTP proxy and upstream egress are responsible for blocking private/loopback/link-local/reserved IPv4 and IPv6 destinations. If rolling back to Server `<= v0.19.0`, remove `network.dnsResolution` from `tavern-toolbox-server.config.json` (or restore the pre-upgrade config).
+- **Verification scope**: covered by full Server unit/SQLite/HTTP suites (`371` passed, `0` failed, `13` Windows POSIX/symlink/default-PATH skips plus `42/42` OpenSSL TLS/CONNECT/core checks), `91`-file syntax check, all-ref privacy audit, cross-repo paired HTTP suites, and isolated local SillyTavern + mock HTTP CONNECT proxy end-to-end checks. Real NAS + Mihomo + mobile end-to-end verification remains a real-device deployment check.
 
-## Previous release v0.18.1 — Core Route Modularization, Targeted Capability Probes & Lifecycle Hardening
+## Previous release v0.19.0 — Read-Only Media Extensions, Pre-Pagination Governance Filtering & Materialized Recent Sorting
 
-Server **v0.18.1**, paired with Frontend **v0.64.1** — split domain HTTP routers (`network`, `media`, `business`, `localization`, `governance`) out of `src/core.js`, added targeted `CapabilityRegistry.capability(context, id)` probes, eliminated idle Audio timers, centralized trusted account consumers (`src/account-consumers.js`), and hardened init/shutdown rollback and Windows root/directory handling. Earlier releases (`v0.2.0`–`v0.18.0`) remain preserved in Git tags and GitHub Releases.
+Server **v0.19.0**, paired with Frontend **v0.65.0** — exposed read-only `primaryReference` / `lastReferencedAt`, pre-pagination `animated=true` and CTE-materialized `sort=recent` on Governance, Video discovery `mtimeMs` / sibling poster / single-Range candidate preview streaming, and bounded Audio Library duration parsing. Earlier releases (`v0.2.0`–`v0.18.1`) remain preserved in Git tags and GitHub Releases.
 
 ## Capabilities & storage overview
 
