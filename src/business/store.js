@@ -4,6 +4,7 @@ import { mkdir } from 'node:fs/promises';
 export const BUSINESS_STORAGE_VERSION = 1;
 export const MAX_BUSINESS_BYTES = 2 * 1024 * 1024;
 const NAMESPACE = /^[a-z][a-z0-9.-]{0,63}$/;
+const cutoverRowKey = namespace => `_wear_cutover:${namespace}`;
 
 export class BusinessFailure extends Error {
     constructor(code) { super(code); this.code = code; }
@@ -23,7 +24,9 @@ export class BusinessStore {
         try {
             db.exec('PRAGMA busy_timeout = 3000; PRAGMA synchronous = FULL;');
             const version = db.prepare('PRAGMA user_version').get().user_version;
-            if (version > BUSINESS_STORAGE_VERSION) throw new BusinessFailure('BUSINESS_STORAGE_INCOMPATIBLE');
+            if (!Number.isSafeInteger(version) || version < 0 || version > BUSINESS_STORAGE_VERSION) {
+                throw new BusinessFailure('BUSINESS_STORAGE_INCOMPATIBLE');
+            }
             if (version === 0) {
                 const tables = db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").get().n;
                 if (tables) throw new BusinessFailure('BUSINESS_STORAGE_INCOMPATIBLE');
@@ -42,10 +45,42 @@ export class BusinessStore {
         } catch (error) { db.close(); throw error; }
     }
 
+    #cutover(namespace) {
+        const metaRow = this.db.prepare('SELECT document, updated_at FROM collections WHERE namespace = ?').get(cutoverRowKey(namespace));
+        if (!metaRow) return { wearCutover: false, wearCutoverAt: null };
+        try {
+            const parsed = JSON.parse(metaRow.document);
+            const active = Boolean(parsed?.wearCutover);
+            return { wearCutover: active, wearCutoverAt: active ? (parsed.wearCutoverAt || metaRow.updated_at || null) : null };
+        } catch {
+            throw new BusinessFailure('BUSINESS_DATA_INVALID');
+        }
+    }
+
+    meta(namespace, emptyDocument, schemaVersion, migration = null) {
+        if (!NAMESPACE.test(namespace)) throw new BusinessFailure('INVALID_REQUEST');
+        const row = this.db.prepare('SELECT schema_version, revision, updated_at FROM collections WHERE namespace = ?').get(namespace);
+        if (!row) return { namespace, schemaVersion, revision: 0, updatedAt: null, ...this.#cutover(namespace) };
+        if (row.schema_version !== schemaVersion) {
+            if (!migration || row.schema_version !== migration.fromVersion)
+                throw new BusinessFailure('BUSINESS_SCHEMA_INCOMPATIBLE');
+            const migrated = this.migrate(namespace, emptyDocument, schemaVersion, migration);
+            return {
+                namespace,
+                schemaVersion,
+                revision: migrated.revision,
+                updatedAt: migrated.updatedAt,
+                wearCutover: migrated.wearCutover,
+                wearCutoverAt: migrated.wearCutoverAt,
+            };
+        }
+        return { namespace, schemaVersion, revision: row.revision, updatedAt: row.updated_at, ...this.#cutover(namespace) };
+    }
+
     read(namespace, emptyDocument, schemaVersion, migration = null) {
         if (!NAMESPACE.test(namespace)) throw new BusinessFailure('INVALID_REQUEST');
         const row = this.db.prepare('SELECT * FROM collections WHERE namespace = ?').get(namespace);
-        if (!row) return { namespace, schemaVersion, revision: 0, document: emptyDocument, updatedAt: null };
+        if (!row) return { namespace, schemaVersion, revision: 0, document: emptyDocument, updatedAt: null, ...this.#cutover(namespace) };
         if (row.schema_version !== schemaVersion) {
             if (!migration || row.schema_version !== migration.fromVersion)
                 throw new BusinessFailure('BUSINESS_SCHEMA_INCOMPATIBLE');
@@ -55,7 +90,7 @@ export class BusinessStore {
         let document;
         try { document = JSON.parse(row.document); }
         catch { throw new BusinessFailure('BUSINESS_DATA_INVALID'); }
-        return { namespace, schemaVersion, revision: row.revision, document, updatedAt: row.updated_at };
+        return { namespace, schemaVersion, revision: row.revision, document, updatedAt: row.updated_at, ...this.#cutover(namespace) };
     }
 
     // Synchronous consumer conversion under the same lock as the version recheck.
@@ -89,8 +124,9 @@ export class BusinessStore {
                 throw new BusinessFailure('BUSINESS_DATA_INVALID');
             this.db.prepare(`UPDATE collections SET schema_version=?, revision=?, document=?, updated_at=?
                 WHERE namespace=?`).run(schemaVersion, revision, json, updatedAt, namespace);
+            const cutover = this.#cutover(namespace);
             this.db.exec('COMMIT'); begun = false;
-            return { namespace, schemaVersion, revision, document, updatedAt };
+            return { namespace, schemaVersion, revision, document, updatedAt, ...cutover };
         } catch (error) {
             if (begun) this.db.exec('ROLLBACK');
             throw error;
@@ -108,6 +144,11 @@ export class BusinessStore {
             this.db.exec('BEGIN IMMEDIATE'); begun = true;
             const row = this.db.prepare('SELECT * FROM collections WHERE namespace = ?').get(namespace);
             if (row && row.schema_version !== schemaVersion) throw new BusinessFailure('BUSINESS_SCHEMA_INCOMPATIBLE');
+            const cutover = this.#cutover(namespace);
+            if (namespace === 'outfit' && cutover.wearCutover
+                && Array.isArray(document?.wearStates) && document.wearStates.length > 0) {
+                throw new BusinessFailure('BUSINESS_WEAR_MIGRATED');
+            }
             const actualRevision = row?.revision ?? 0;
             if (actualRevision !== expectedRevision) throw new BusinessFailure('BUSINESS_CONFLICT');
             let previous = null;
@@ -124,7 +165,81 @@ export class BusinessStore {
                 document=excluded.document, updated_at=excluded.updated_at`)
                 .run(namespace, schemaVersion, revision, json, updatedAt);
             this.db.exec('COMMIT'); begun = false;
-            return { namespace, schemaVersion, revision, document, updatedAt };
+            return { namespace, schemaVersion, revision, document, updatedAt, ...cutover };
+        } catch (error) {
+            if (begun) this.db.exec('ROLLBACK');
+            throw error;
+        }
+    }
+
+    activateWearCutover(namespace, schemaVersion, expectedRevision, { clearLegacyWearStates = false, emptyDocument, validate } = {}) {
+        if (!NAMESPACE.test(namespace) || !Number.isSafeInteger(expectedRevision) || expectedRevision < 0
+            || typeof clearLegacyWearStates !== 'boolean') {
+            throw new BusinessFailure('INVALID_REQUEST');
+        }
+        let begun = false;
+        try {
+            this.db.exec('BEGIN IMMEDIATE'); begun = true;
+            const row = this.db.prepare('SELECT * FROM collections WHERE namespace = ?').get(namespace);
+            if (row && row.schema_version !== schemaVersion) throw new BusinessFailure('BUSINESS_SCHEMA_INCOMPATIBLE');
+            const existingCutover = this.#cutover(namespace);
+            const actualRevision = row?.revision ?? 0;
+            if (existingCutover.wearCutover) {
+                this.db.exec('COMMIT'); begun = false;
+                return {
+                    namespace,
+                    schemaVersion,
+                    revision: actualRevision,
+                    updatedAt: row?.updated_at ?? null,
+                    wearCutover: true,
+                    wearCutoverAt: existingCutover.wearCutoverAt,
+                    clearedCount: 0,
+                };
+            }
+            if (actualRevision !== expectedRevision) throw new BusinessFailure('BUSINESS_CONFLICT');
+            let document = emptyDocument;
+            if (row) {
+                if (Buffer.byteLength(row.document) > MAX_BUSINESS_BYTES) throw new BusinessFailure('BUSINESS_DATA_INVALID');
+                try { document = JSON.parse(row.document); }
+                catch { throw new BusinessFailure('BUSINESS_DATA_INVALID'); }
+            }
+            const legacyCount = Array.isArray(document?.wearStates) ? document.wearStates.length : 0;
+            if (legacyCount > 0 && !clearLegacyWearStates) {
+                throw new BusinessFailure('BUSINESS_WEAR_LEGACY_PRESENT');
+            }
+            const cutoverAt = new Date().toISOString();
+            let nextRevision = actualRevision;
+            let nextUpdatedAt = row?.updated_at ?? null;
+            let clearedCount = 0;
+            if (legacyCount > 0 && clearLegacyWearStates) {
+                const nextDoc = { ...document, wearStates: [] };
+                validate?.(nextDoc, document);
+                const json = JSON.stringify(nextDoc);
+                if (typeof json !== 'string' || Buffer.byteLength(json) > MAX_BUSINESS_BYTES) {
+                    throw new BusinessFailure('BUSINESS_TOO_LARGE');
+                }
+                nextRevision = actualRevision + 1;
+                nextUpdatedAt = cutoverAt;
+                clearedCount = legacyCount;
+                this.db.prepare(`UPDATE collections SET revision=?, document=?, updated_at=? WHERE namespace=?`)
+                    .run(nextRevision, json, nextUpdatedAt, namespace);
+            }
+            const metaJson = JSON.stringify({ wearCutover: true, wearCutoverAt: cutoverAt });
+            this.db.prepare(`INSERT INTO collections (namespace, schema_version, revision, document, updated_at)
+                VALUES (?, 1, 1, ?, ?)
+                ON CONFLICT(namespace) DO UPDATE SET revision=collections.revision+1,
+                document=excluded.document, updated_at=excluded.updated_at`)
+                .run(cutoverRowKey(namespace), metaJson, cutoverAt);
+            this.db.exec('COMMIT'); begun = false;
+            return {
+                namespace,
+                schemaVersion,
+                revision: nextRevision,
+                updatedAt: nextUpdatedAt,
+                wearCutover: true,
+                wearCutoverAt: cutoverAt,
+                clearedCount,
+            };
         } catch (error) {
             if (begun) this.db.exec('ROLLBACK');
             throw error;

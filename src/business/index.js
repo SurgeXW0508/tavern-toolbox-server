@@ -39,9 +39,14 @@ export function createBusiness(config, media, coordinate = async (_context, work
     const api = {
         definition: { id: 'business', version: '0.1.0', dependsOn: ['core'],
             capabilities: [{ id: 'business.collections', contract: { major: 1, minMinor: 0, maxMinor: 0 },
-                operations: ['read', 'commit'].map(id => ({ id, available: true })),
-                operationAvailability: () => ({ commit: { available: config.policy.core.allowedOrigins.length > 0,
-                    reasonCode: 'ORIGIN_POLICY_MISSING' } }),
+                operations: ['read', 'commit', 'meta', 'wearCutover'].map(id => ({ id, available: true })),
+                operationAvailability: () => {
+                    const allowed = config.policy.core.allowedOrigins.length > 0;
+                    return {
+                        commit: { available: allowed, reasonCode: 'ORIGIN_POLICY_MISSING' },
+                        wearCutover: { available: allowed, reasonCode: 'ORIGIN_POLICY_MISSING' },
+                    };
+                },
                 limits: { maxDocumentBytes: MAX_BUSINESS_BYTES },
                 constraints: { consumers: [{ namespace: OUTFIT_NAMESPACE, schemaVersion: OUTFIT_BUSINESS_SCHEMA }],
                     revision: 'collection-cas', storage: 'sqlite', provider: 'server' } }],
@@ -63,11 +68,27 @@ export function createBusiness(config, media, coordinate = async (_context, work
                 stores.clear();
             },
         },
+        async meta(context, namespace, schemaVersion) {
+            const contract = consumer(namespace, schemaVersion);
+            return (await store(context)).meta(namespace, contract.empty(), schemaVersion, contract.migration);
+        },
         async read(context, namespace, schemaVersion) {
             const contract = consumer(namespace, schemaVersion);
             const result = (await store(context)).read(namespace, contract.empty(), schemaVersion, contract.migration);
             contract.validate(result.document);
             return result;
+        },
+        async wearCutover(context, namespace, schemaVersion, expectedRevision, { clearLegacyWearStates = false } = {}) {
+            return coordinate(context, async () => {
+                if (namespace !== OUTFIT_NAMESPACE) throw new BusinessFailure('BUSINESS_CONSUMER_UNAVAILABLE');
+                const contract = consumer(namespace, schemaVersion);
+                const target = await store(context);
+                return target.activateWearCutover(namespace, schemaVersion, expectedRevision, {
+                    clearLegacyWearStates,
+                    emptyDocument: contract.empty(),
+                    validate: contract.validate,
+                });
+            });
         },
         async commit(context, namespace, schemaVersion, revision, document) {
             return coordinate(context, async () => {
@@ -77,6 +98,10 @@ export function createBusiness(config, media, coordinate = async (_context, work
             // Only newly introduced media must be present. An existing broken ref
             // after restore remains editable so the user can repair it.
             const current = target.read(namespace, contract.empty(), schemaVersion, contract.migration);
+            if (current.wearCutover && namespace === OUTFIT_NAMESPACE
+                && Array.isArray(document?.wearStates) && document.wearStates.length > 0) {
+                throw new BusinessFailure('BUSINESS_WEAR_MIGRATED');
+            }
             if (current.revision !== revision) throw new BusinessFailure('BUSINESS_CONFLICT');
             const previous = current.document;
             for (const id of addedMediaRefs(document, previous)) {

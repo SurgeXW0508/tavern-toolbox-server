@@ -1,4 +1,4 @@
-import { outfitSettingsConsumer } from './account-documents/outfit.js';
+import { outfitSettingsConsumer, outfitBindingsConsumer, outfitRecordConsumers } from './account-documents/outfit.js';
 import { discoverySettingsConsumer, discoveryPromptsConsumer } from './account-documents/worldbook-discovery.js';
 import { advisorSettingsConsumer, oraclePersonasConsumer, advisorRecordConsumers } from './account-documents/oracle-advisor.js';
 import { diagnosisSettingsConsumer, diagnosisRecordConsumers } from './account-documents/oracle-diagnosis.js';
@@ -10,12 +10,13 @@ import { genesisDocumentConsumers, genesisRecordConsumers } from './genesis/cons
 
 // Trusted composition only; no client-controlled registration or storage paths.
 export const documentConsumers = Object.freeze([
-    outfitSettingsConsumer, discoverySettingsConsumer, discoveryPromptsConsumer, advisorSettingsConsumer,
+    outfitSettingsConsumer, outfitBindingsConsumer, discoverySettingsConsumer, discoveryPromptsConsumer, advisorSettingsConsumer,
     oraclePersonasConsumer, diagnosisSettingsConsumer, correctionSettingsConsumer, lorebookSettingsConsumer,
     evolutionSettingsConsumer, presetWorkspaceConsumer, presetIdentityConsumer, ...genesisDocumentConsumers,
 ]);
 
 export const recordConsumers = Object.freeze([
+    ...outfitRecordConsumers,
     ...advisorRecordConsumers,
     ...diagnosisRecordConsumers,
     ...correctionRecordConsumers,
