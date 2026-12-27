@@ -8,7 +8,7 @@ function hostHeader(target) {
     return target.host.includes(':') ? `[${target.host}]` : target.host;
 }
 
-const REMOTE_CONNECT_STATUSES = new Set([403, 404, 502, 503, 504]);
+const REMOTE_CONNECT_STATUSES = new Set([403, 404, 429, 502, 503, 504]);
 
 function classifyConnectStatus(statusCode) {
     return new NetworkFailure(REMOTE_CONNECT_STATUSES.has(statusCode) ? 'REMOTE_UNAVAILABLE' : 'TRANSPORT_UNAVAILABLE');
@@ -34,7 +34,10 @@ function resolvePeer(target, policy) {
             return hostHeader(target);
         }
         if (target.kind === 'pinned-ip') {
-            if (!Array.isArray(target.addresses) || !target.addresses.length || typeof target.addresses[0] !== 'string') {
+            if (!Array.isArray(target.addresses) || !target.addresses.length || typeof target.addresses[0] !== 'string' || !net.isIP(target.addresses[0])) {
+                throw new NetworkFailure('DNS_UNSAFE');
+            }
+            if (policy.dnsResolution === 'proxy' && !net.isIP(target.host)) {
                 throw new NetworkFailure('DNS_UNSAFE');
             }
             const ip = target.addresses[0];
@@ -42,7 +45,8 @@ function resolvePeer(target, policy) {
         }
         throw new NetworkFailure('DNS_UNSAFE');
     }
-    if (target.kind !== 'pinned-ip' || !Array.isArray(target.addresses) || !target.addresses.length || typeof target.addresses[0] !== 'string') {
+    if (policy.dnsResolution === 'proxy' || target.kind !== 'pinned-ip' || !Array.isArray(target.addresses)
+        || !target.addresses.length || typeof target.addresses[0] !== 'string' || !net.isIP(target.addresses[0])) {
         throw new NetworkFailure('DNS_UNSAFE');
     }
     return target.addresses[0];

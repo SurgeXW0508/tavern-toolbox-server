@@ -7,6 +7,7 @@ import express from 'express';
 import { validatePolicy } from '../src/config.js';
 import { createAudio } from '../src/network/audio.js';
 import { createNetwork } from '../src/network/index.js';
+import { openApproved } from '../src/network/transport.js';
 import { audioResponse, singleRange } from '../src/network/audio-profile.js';
 import { createCore } from '../src/core.js';
 
@@ -258,22 +259,29 @@ test('proxy dnsResolution works for audio access/stream/Range, isolates dead rem
     assert.equal(liveAudio.definition.health().state, 'degraded');
     assert.equal(dnsCalls, 0);
 
-    // 2. Proxy-hostname target contract & Range streaming + recovery.
+    // 2. Same audio instance transitions degraded -> ready after proxy failure recovers and streams 206 Range.
     const seen = [];
-    const rangedAudio = createAudio(cfg, {
+    let simulateOutage = true;
+    const recoveringAudio = createAudio(cfg, {
         resolver: forbiddenResolver,
-        open: async (target, _policy, _signal, _tls, profile) => {
+        open: async (target, policy, sig, tlsOpts, profile) => {
+            if (simulateOutage) return openApproved(target, policy, sig, tlsOpts, profile);
             seen.push({ kind: target.kind, host: target.host, range: profile.range });
             if (profile.range === 'bytes=2-5') return response(206, { 'content-range': 'bytes 2-5/10', 'content-length': '4' }, Buffer.from('2345'));
             return response();
         },
     });
-    t.after(() => rangedAudio.definition.shutdown());
-    const rangedTicket = await access(rangedAudio);
+    t.after(() => recoveringAudio.definition.shutdown());
+    const recoveringTicket = await access(recoveringAudio);
+    connectMode = '407';
+    await assert.rejects(recoveringAudio.stream(recoveringTicket.accessId, 'alice', 'bytes=2-5', sink(), signal()), { code: 'TRANSPORT_UNAVAILABLE' });
+    assert.equal(recoveringAudio.definition.health().state, 'degraded');
+    simulateOutage = false;
     const out = sink();
-    await rangedAudio.stream(rangedTicket.accessId, 'alice', 'bytes=2-5', out, signal());
+    await recoveringAudio.stream(recoveringTicket.accessId, 'alice', 'bytes=2-5', out, signal());
     assert.equal(out.statusCode, 206);
     assert.equal(out.bytes().toString(), '2345');
+    assert.equal(recoveringAudio.definition.health().state, 'ready', 'same degraded audio instance must recover to ready');
     assert.deepEqual(seen, [{ kind: 'proxy-hostname', host: 'audio.example.com', range: 'bytes=2-5' }]);
     assert.equal(dnsCalls, 0);
 });

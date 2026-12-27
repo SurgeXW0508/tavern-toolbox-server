@@ -411,6 +411,10 @@ test('proxy dnsResolution skips local DNS, enforces target contracts, rejects pr
     await assert.rejects(openApproved(target, directPolicy, new AbortController().signal), { code: 'DNS_UNSAFE' });
     await assert.rejects(openApproved(target, localProxyPolicy, new AbortController().signal), { code: 'DNS_UNSAFE' });
     await assert.rejects(openApproved({ ...target, kind: 'pinned-ip', addresses: [] }, directPolicy, new AbortController().signal), { code: 'DNS_UNSAFE' });
+    await assert.rejects(openApproved({ ...target, kind: 'pinned-ip', addresses: ['example.test'] }, directPolicy, new AbortController().signal), { code: 'DNS_UNSAFE' });
+    await assert.rejects(openApproved({ ...target, kind: 'pinned-ip', addresses: ['example.test'] }, localProxyPolicy, new AbortController().signal), { code: 'DNS_UNSAFE' });
+    await assert.rejects(openApproved({ ...target, kind: 'pinned-ip', addresses: ['93.184.216.34'] }, proxyPolicy, new AbortController().signal), { code: 'DNS_UNSAFE' });
+    await assert.rejects(openApproved({ ...publicIpTarget }, { ...directPolicy, dnsResolution: 'proxy' }, new AbortController().signal), { code: 'DNS_UNSAFE' });
     await assert.rejects(openApproved({ ...target, host: localDomain }, proxyPolicy, new AbortController().signal), { code: 'DNS_UNSAFE' });
     await assert.rejects(openApproved({ ...target, url: new URL('http://sub.example.test/pic.png'), port: 80 }, proxyPolicy, new AbortController().signal), { code: 'DNS_UNSAFE' });
 
@@ -454,6 +458,7 @@ test('proxy CONNECT error classification isolates dead remote hosts from proxy h
         if (mode === '502') { client.end('HTTP/1.1 502 Bad Gateway\r\n\r\n'); return; }
         if (mode === '504') { client.end('HTTP/1.1 504 Gateway Timeout\r\n\r\n'); return; }
         if (mode === '403') { client.end('HTTP/1.1 403 Forbidden\r\n\r\n'); return; }
+        if (mode === '429') { client.end('HTTP/1.1 429 Too Many Requests\r\n\r\n'); return; }
         if (mode === '407') { client.end('HTTP/1.1 407 Proxy Authentication Required\r\n\r\n'); return; }
         if (mode === 'drop') { client.destroy(); return; }
     });
@@ -470,12 +475,12 @@ test('proxy CONNECT error classification isolates dead remote hosts from proxy h
         allowlist: ['example.test'],
     }), { resolver: fakeIpResolver });
 
-    for (const remoteStatus of ['502', '504', '403']) {
+    for (const remoteStatus of ['502', '504', '403', '429']) {
         mode = remoteStatus;
         await assert.rejects(network.fetchImage('https://example.test/dead.gif', 'alice'), { code: 'REMOTE_UNAVAILABLE' });
         assert.equal(network.definition.health().state, 'ready', `CONNECT ${remoteStatus} must not degrade proxy health`);
     }
-    assert.deepEqual(authorities, ['example.test:443', 'example.test:443', 'example.test:443']);
+    assert.deepEqual(authorities, ['example.test:443', 'example.test:443', 'example.test:443', 'example.test:443']);
 
     mode = '407';
     await assert.rejects(network.fetchImage('https://example.test/auth.gif', 'alice'), { code: 'TRANSPORT_UNAVAILABLE' });
