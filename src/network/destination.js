@@ -26,9 +26,14 @@ export function publicUnicast(address) {
 }
 
 export class NetworkFailure extends Error {
-    constructor(code, details = {}) { super(code); this.code = code; this.details = details; }
+    constructor(code, details = {}, message = code) { super(message); this.code = code; this.details = details; }
 }
 const fail = code => { throw new NetworkFailure(code); };
+const RESERVED_LOCAL_SUFFIX = /(?:^|\.)(?:localhost|local|internal|home\.arpa)$/;
+
+export function isReservedLocalHost(host) {
+    return typeof host !== 'string' || !host.includes('.') || RESERVED_LOCAL_SUFFIX.test(host);
+}
 
 export function canonicalHost(host) {
     if (net.isIP(host)) return host.toLowerCase();
@@ -63,12 +68,18 @@ export async function approveDestination(raw, policy, previous, resolver = dns) 
     const target = parseTarget(raw, policy, previous);
     if (net.isIP(target.host)) {
         if (!publicUnicast(target.host)) fail('DNS_UNSAFE');
-        return { ...target, addresses: [target.host] };
+        return { ...target, kind: 'pinned-ip', addresses: [target.host] };
+    }
+    if (policy.transport === 'http-proxy' && policy.dnsResolution === 'proxy') {
+        if (target.url.protocol !== 'https:' || isReservedLocalHost(target.host)) {
+            fail('DNS_UNSAFE');
+        }
+        return { ...target, kind: 'proxy-hostname' };
     }
     const answers = await Promise.all([resolver.resolve4(target.host), resolver.resolve6(target.host)].map(p =>
         p.catch(error => ['ENODATA', 'ENOTFOUND', 'ENODOMAIN'].includes(error?.code) ? [] : Promise.reject(error))));
     const addresses = [...new Set(answers.flat())];
     if (!addresses.length) fail('DNS_UNRESOLVED');
     if (addresses.some(ip => !publicUnicast(ip))) fail('DNS_UNSAFE');
-    return { ...target, addresses };
+    return { ...target, kind: 'pinned-ip', addresses };
 }

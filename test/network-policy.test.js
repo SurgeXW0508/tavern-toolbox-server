@@ -187,3 +187,54 @@ test('independent managers cannot acquire or release another active mutation loc
     assert.equal((await flight).hosts.includes('first.example.com'), true);
     assert.equal(JSON.parse(await readFile(file)).network.allowlist.includes('second.example.com'), false);
 });
+
+test('allowlist mutations preserve dnsResolution: proxy on disk and activate immediately without local DNS', async t => {
+    const dataRoot = await mkdtemp(path.join(tmpdir(), 'ttb-policy-proxy-dns-'));
+    t.after(() => rm(dataRoot, { recursive: true, force: true,
+        maxRetries: process.platform === 'win32' ? 3 : 0, retryDelay: 50 }));
+    const file = path.join(dataRoot, 'tavern-toolbox-server.config.json');
+    await writeFile(file, JSON.stringify({
+        schemaVersion: 1,
+        core: { allowedOrigins: ['https://example.invalid'] },
+        network: {
+            enabled: true,
+            transport: 'http-proxy',
+            proxyUrl: 'http://127.0.0.1:7890',
+            dnsResolution: 'proxy',
+            destinationPolicy: 'allowlist-only',
+            allowlist: ['img.example.com'],
+            allowHttp: false,
+        },
+    }));
+    const config = await loadPolicy({ dataRoot });
+    let dnsCalls = 0;
+    const openedTargets = [];
+    const network = createNetwork(config, {
+        resolver: {
+            resolve4: async () => { dnsCalls++; return ['198.18.0.1']; },
+            resolve6: async () => { dnsCalls++; return []; },
+        },
+        open: async target => {
+            openedTargets.push({ kind: target.kind, host: target.host });
+            const response = Readable.from([Buffer.from('GIF89a123456789;')]);
+            response.statusCode = 200;
+            response.headers = { 'content-type': 'image/gif' };
+            return { response, close() {} };
+        },
+    });
+    const manager = createNetworkPolicy(config, network);
+    const first = await manager.read(admin);
+    const updated = await manager.mutate(admin, 'add', {
+        host: 'new.example.com',
+        includeSubdomains: true,
+        revision: first.revision,
+    });
+    assert.deepEqual(updated.hosts, ['img.example.com', 'new.example.com', '*.new.example.com']);
+    await network.fetchImage('https://cdn.new.example.com/a.gif', 'one');
+    assert.equal(dnsCalls, 0);
+    assert.deepEqual(openedTargets, [{ kind: 'proxy-hostname', host: 'cdn.new.example.com' }]);
+    const persisted = JSON.parse(await readFile(file, 'utf8'));
+    assert.equal(persisted.network.dnsResolution, 'proxy');
+    assert.equal(persisted.network.transport, 'http-proxy');
+    assert.equal((await loadPolicy({ dataRoot })).policy.network.dnsResolution, 'proxy');
+});

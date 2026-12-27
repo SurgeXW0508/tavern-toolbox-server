@@ -366,3 +366,214 @@ test('image validation accepts padded JPEG/GIF/WebP and valid AVIF while rejecti
     conn.close();
     assert.match(receivedAccept || '', /\bimage\/avif\b/);
 });
+
+test('proxy dnsResolution skips local DNS, enforces target contracts, rejects private/local hosts, and preserves redirect checks', async () => {
+    let dnsCalls = 0;
+    const forbiddenResolver = {
+        resolve4: async () => { dnsCalls++; return [v4(198, 18, 0, 1)]; },
+        resolve6: async () => { dnsCalls++; return []; },
+    };
+    const localDomain = ['nas', 'local'].join('.');
+    const internalDomain = ['app', 'internal'].join('.');
+    const proxyPolicy = config({
+        transport: 'http-proxy',
+        proxyUrl: 'http://127.0.0.1:7890',
+        dnsResolution: 'proxy',
+        allowlist: ['example.test', '*.example.test', 'localhost', localDomain, internalDomain, 'router.home.arpa', v4(198, 18, 0, 1), v4(10, 0, 0, 1), '93.184.216.34'],
+    }).policy.network;
+
+    const target = await approveDestination('https://sub.example.test/pic.png', proxyPolicy, null, forbiddenResolver);
+    assert.equal(target.kind, 'proxy-hostname');
+    assert.equal(target.host, 'sub.example.test');
+    assert.equal('addresses' in target, false);
+    assert.equal(dnsCalls, 0);
+
+    const publicIpTarget = await approveDestination('https://93.184.216.34/pic.png', proxyPolicy, null, forbiddenResolver);
+    assert.equal(publicIpTarget.kind, 'pinned-ip');
+    assert.deepEqual(publicIpTarget.addresses, ['93.184.216.34']);
+    assert.equal(dnsCalls, 0);
+
+    for (const unsafeUrl of [
+        'https://localhost/a.png',
+        `https://${localDomain}/a.png`,
+        `https://${internalDomain}/a.png`,
+        'https://router.home.arpa/a.png',
+        `https://${v4(198, 18, 0, 1)}/a.png`,
+        `https://${v4(10, 0, 0, 1)}/a.png`,
+    ]) {
+        await assert.rejects(approveDestination(unsafeUrl, proxyPolicy, null, forbiddenResolver), { code: 'DNS_UNSAFE' });
+    }
+    assert.equal(dnsCalls, 0);
+
+    // Transport entry enforces target-policy consistency and never falls back to direct.
+    const directPolicy = config().policy.network;
+    const localProxyPolicy = config({ transport: 'http-proxy', proxyUrl: 'http://127.0.0.1:7890' }).policy.network;
+    await assert.rejects(openApproved(target, directPolicy, new AbortController().signal), { code: 'DNS_UNSAFE' });
+    await assert.rejects(openApproved(target, localProxyPolicy, new AbortController().signal), { code: 'DNS_UNSAFE' });
+    await assert.rejects(openApproved({ ...target, kind: 'pinned-ip', addresses: [] }, directPolicy, new AbortController().signal), { code: 'DNS_UNSAFE' });
+    await assert.rejects(openApproved({ ...target, kind: 'pinned-ip', addresses: ['example.test'] }, directPolicy, new AbortController().signal), { code: 'DNS_UNSAFE' });
+    await assert.rejects(openApproved({ ...target, kind: 'pinned-ip', addresses: ['example.test'] }, localProxyPolicy, new AbortController().signal), { code: 'DNS_UNSAFE' });
+    await assert.rejects(openApproved({ ...target, kind: 'pinned-ip', addresses: ['93.184.216.34'] }, proxyPolicy, new AbortController().signal), { code: 'DNS_UNSAFE' });
+    await assert.rejects(openApproved({ ...publicIpTarget }, { ...directPolicy, dnsResolution: 'proxy' }, new AbortController().signal), { code: 'DNS_UNSAFE' });
+    await assert.rejects(openApproved({ ...target, host: localDomain }, proxyPolicy, new AbortController().signal), { code: 'DNS_UNSAFE' });
+    await assert.rejects(openApproved({ ...target, url: new URL('http://sub.example.test/pic.png'), port: 80 }, proxyPolicy, new AbortController().signal), { code: 'DNS_UNSAFE' });
+
+    // Redirect hops still revalidate allowlist, protocol downgrade, and reserved targets.
+    const seen = [];
+    const network = createNetwork(config({
+        transport: 'http-proxy',
+        proxyUrl: 'http://127.0.0.1:7890',
+        dnsResolution: 'proxy',
+        allowlist: ['example.test', '*.example.test', localDomain],
+    }), {
+        resolver: forbiddenResolver,
+        open: async t => {
+            seen.push({ kind: t.kind, host: t.host, path: t.url.pathname });
+            if (t.url.pathname === '/to-outside') return fakeResponse(302, { location: 'https://outside.test/a.gif' });
+            if (t.url.pathname === '/to-http') return fakeResponse(302, { location: 'http://example.test/a.gif' });
+            if (t.url.pathname === '/to-local') return fakeResponse(302, { location: `https://${localDomain}/a.gif` });
+            if (t.url.pathname === '/to-allowed') return fakeResponse(302, { location: 'https://sub.example.test/final.gif' });
+            return fakeResponse(200, { 'content-type': 'image/gif' });
+        },
+    });
+    await assert.rejects(network.fetchImage('https://example.test/to-outside', 'alice'), { code: 'TARGET_NOT_ALLOWED' });
+    await assert.rejects(network.fetchImage('https://example.test/to-http', 'alice'), { code: 'TARGET_NOT_ALLOWED' });
+    await assert.rejects(network.fetchImage('https://example.test/to-local', 'alice'), { code: 'DNS_UNSAFE' });
+    assert.equal((await network.fetchImage('https://example.test/to-allowed', 'alice')).redirects, 1);
+    assert.equal(dnsCalls, 0);
+    assert.deepEqual(seen.slice(-2), [
+        { kind: 'proxy-hostname', host: 'example.test', path: '/to-allowed' },
+        { kind: 'proxy-hostname', host: 'sub.example.test', path: '/final.gif' },
+    ]);
+});
+
+test('proxy CONNECT error classification isolates dead remote hosts from proxy health and recovers cleanly', async t => {
+    const authorities = [];
+    let mode = '502';
+    const sockets = new Set();
+    const proxy = http.createServer();
+    proxy.on('connection', socket => { sockets.add(socket); socket.once('close', () => sockets.delete(socket)); });
+    proxy.on('connect', (req, client) => {
+        authorities.push(req.url);
+        if (mode === '502') { client.end('HTTP/1.1 502 Bad Gateway\r\n\r\n'); return; }
+        if (mode === '504') { client.end('HTTP/1.1 504 Gateway Timeout\r\n\r\n'); return; }
+        if (mode === '403') { client.end('HTTP/1.1 403 Forbidden\r\n\r\n'); return; }
+        if (mode === '429') { client.end('HTTP/1.1 429 Too Many Requests\r\n\r\n'); return; }
+        if (mode === '407') { client.end('HTTP/1.1 407 Proxy Authentication Required\r\n\r\n'); return; }
+        if (mode === 'drop') { client.destroy(); return; }
+    });
+    const proxyPort = await listen(proxy);
+    t.after(async () => {
+        for (const s of sockets) s.destroy();
+        if (proxy.listening) await close(proxy);
+    });
+    const fakeIpResolver = { resolve4: async () => [v4(198, 18, 0, 1)], resolve6: async () => [] };
+    const network = createNetwork(config({
+        transport: 'http-proxy',
+        proxyUrl: `http://127.0.0.1:${proxyPort}`,
+        dnsResolution: 'proxy',
+        allowlist: ['example.test'],
+    }), { resolver: fakeIpResolver });
+
+    for (const remoteStatus of ['502', '504', '403', '429']) {
+        mode = remoteStatus;
+        await assert.rejects(network.fetchImage('https://example.test/dead.gif', 'alice'), { code: 'REMOTE_UNAVAILABLE' });
+        assert.equal(network.definition.health().state, 'ready', `CONNECT ${remoteStatus} must not degrade proxy health`);
+    }
+    assert.deepEqual(authorities, ['example.test:443', 'example.test:443', 'example.test:443', 'example.test:443']);
+
+    mode = '407';
+    await assert.rejects(network.fetchImage('https://example.test/auth.gif', 'alice'), { code: 'TRANSPORT_UNAVAILABLE' });
+    assert.equal(network.definition.health().state, 'degraded');
+
+    mode = 'drop';
+    await assert.rejects(network.fetchImage('https://example.test/drop.gif', 'alice'), { code: 'TRANSPORT_UNAVAILABLE' });
+    assert.equal(network.definition.health().state, 'degraded');
+
+    await close(proxy);
+    await assert.rejects(network.fetchImage('https://example.test/down.gif', 'alice'), { code: 'TRANSPORT_UNAVAILABLE' });
+    assert.equal(network.definition.health().state, 'degraded');
+});
+
+test('proxy dnsResolution HTTPS CONNECT sends hostname, checks TLS certificates, isolates bad certs, and recovers after proxy outage', async t => {
+    if (!requireOpenSslFixture(t)) return;
+    const folder = await mkdtemp(path.join(tmpdir(), 'ttb-proxy-dns-'));
+    t.after(() => rm(folder, { recursive: true, force: true }));
+    execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', path.join(folder, 'key.pem'),
+        '-out', path.join(folder, 'cert.pem'), '-days', '1', '-subj', '/CN=good.example.test',
+        '-addext', 'subjectAltName=DNS:good.example.test'], { stdio: 'ignore' });
+    const key = await readFile(path.join(folder, 'key.pem'));
+    const cert = await readFile(path.join(folder, 'cert.pem'));
+    const observed = { connects: [], snis: [] };
+    const sockets = new Set();
+    const track = s => { sockets.add(s); s.once('close', () => sockets.delete(s)); return s; };
+    const secureServer = tls.createServer({ key, cert }, socket => {
+        observed.snis.push(socket.servername);
+        socket.once('data', () => {
+            socket.end(Buffer.concat([
+                Buffer.from(`HTTP/1.1 200 OK\r\nContent-Type: image/gif\r\nContent-Length: ${gif.length}\r\nConnection: close\r\n\r\n`),
+                gif,
+            ]));
+        });
+    });
+    secureServer.on('connection', track);
+    const securePort = await listen(secureServer);
+    t.after(async () => { for (const s of sockets) s.destroy(); await close(secureServer); });
+
+    let proxyDown = false;
+    const proxy = http.createServer();
+    proxy.on('connection', track);
+    proxy.on('connect', (req, client) => {
+        observed.connects.push(req.url);
+        if (proxyDown) { client.destroy(); return; }
+        if (req.url === 'dead.example.test:443') { client.end('HTTP/1.1 502 Bad Gateway\r\n\r\n'); return; }
+        const upstream = track(net.connect({ host: '127.0.0.1', port: securePort }));
+        client.once('error', () => upstream.destroy());
+        upstream.once('error', () => client.destroy());
+        upstream.once('connect', () => {
+            client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+            client.pipe(upstream).pipe(client);
+        });
+    });
+    const proxyPort = await listen(proxy);
+    t.after(async () => { for (const s of sockets) s.destroy(); if (proxy.listening) await close(proxy); });
+
+    const fakeIpResolver = {
+        resolve4: async () => { throw new Error('local DNS must not be called in proxy mode'); },
+        resolve6: async () => { throw new Error('local DNS must not be called in proxy mode'); },
+    };
+    const network = createNetwork(config({
+        transport: 'http-proxy',
+        proxyUrl: `http://127.0.0.1:${proxyPort}`,
+        dnsResolution: 'proxy',
+        allowlist: ['good.example.test', 'wrong-cert.example.test', 'dead.example.test'],
+    }), {
+        resolver: fakeIpResolver,
+        open: (target, policy, signal, _tls, profile) => openApproved(target, policy, signal, { ca: cert }, profile),
+    });
+
+    await withHostProxyPollution(async () => {
+        const ok = await network.fetchImage('https://good.example.test/ok.gif', 'alice');
+        assert.equal(ok.mime, 'image/gif');
+        assert.equal(observed.connects.at(-1), 'good.example.test:443');
+        assert.equal(observed.snis.at(-1), 'good.example.test');
+        assert.equal(network.definition.health().state, 'ready');
+
+        // Bad certificate hostname mismatch -> REMOTE_UNAVAILABLE, proxy stays ready.
+        await assert.rejects(network.fetchImage('https://wrong-cert.example.test/bad.gif', 'alice'), { code: 'REMOTE_UNAVAILABLE' });
+        assert.equal(network.definition.health().state, 'ready');
+
+        // Dead upstream host via CONNECT 502 -> REMOTE_UNAVAILABLE, sibling host succeeds.
+        await assert.rejects(network.fetchImage('https://dead.example.test/dead.gif', 'alice'), { code: 'REMOTE_UNAVAILABLE' });
+        assert.equal(network.definition.health().state, 'ready');
+        assert.equal((await network.fetchImage('https://good.example.test/still-ok.gif', 'alice')).mime, 'image/gif');
+
+        // Proxy outage degrades health; recovery restores ready automatically.
+        proxyDown = true;
+        await assert.rejects(network.fetchImage('https://good.example.test/outage.gif', 'alice'), { code: 'TRANSPORT_UNAVAILABLE' });
+        assert.equal(network.definition.health().state, 'degraded');
+        proxyDown = false;
+        assert.equal((await network.fetchImage('https://good.example.test/recovered.gif', 'alice')).mime, 'image/gif');
+        assert.equal(network.definition.health().state, 'ready');
+    });
+});

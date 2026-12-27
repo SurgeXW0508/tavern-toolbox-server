@@ -63,7 +63,8 @@ export function createNetwork(config, { resolver, open = openApproved, clock = (
                 requestsPerMinute: policy.requestsPerMinute || NETWORK_DEFAULTS.requestsPerMinute },
             constraints: { profiles: ['image'], mimeTypes: MIME, https: true, http: Boolean(policy.allowHttp),
                 ports: policy.allowHttp ? [80, 443] : [443], destinationPolicy: policy.destinationPolicy || 'allowlist-only',
-                allowlistEntryCount: policy.allowlist?.length || 0, transport: policy.transport || 'none' } }],
+                allowlistEntryCount: policy.allowlist?.length || 0, transport: policy.transport || 'none',
+                dnsResolution: policy.enabled ? (policy.dnsResolution || 'local') : 'none' } }],
         health: () => ({ state: transportFailed ? 'degraded' : state,
             reasonCode: invalid || (state === 'unavailable' ? 'ORIGIN_POLICY_MISSING' :
                 transportFailed ? 'TRANSPORT_UNAVAILABLE' : null) }),
@@ -113,7 +114,11 @@ export function createNetwork(config, { resolver, open = openApproved, clock = (
                         : await open(target, policy, controller.signal, undefined, { accept: acceptedTypes.join(',') });
                     transportFailed = false;
                 } catch (error) {
-                    if (controller.signal.aborted || error?.message === 'REMOTE_TIMEOUT') fail('REMOTE_TIMEOUT');
+                    if (controller.signal.aborted || error?.code === 'REMOTE_TIMEOUT' || error?.message === 'REMOTE_TIMEOUT') fail('REMOTE_TIMEOUT');
+                    if (error instanceof NetworkFailure) {
+                        if (error.code === 'TRANSPORT_UNAVAILABLE') transportFailed = true;
+                        throw error;
+                    }
                     if (policy.transport === 'http-proxy') { transportFailed = true; fail('TRANSPORT_UNAVAILABLE'); }
                     fail('REMOTE_UNAVAILABLE');
                 }
@@ -168,6 +173,7 @@ export function createNetwork(config, { resolver, open = openApproved, clock = (
     return { definition, fetchImage, shutdown: definition.shutdown,
         preparePolicy(next) {
             if (!next.enabled || next.transport !== policy.transport || next.proxyUrl !== policy.proxyUrl
+                || next.dnsResolution !== policy.dnsResolution
                 || next.destinationPolicy !== policy.destinationPolicy) fail('POLICY_ACTIVATION_FAILED');
             // No I/O or fallible validation remains when this prepared closure runs.
             return () => {

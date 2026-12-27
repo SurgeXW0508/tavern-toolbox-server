@@ -7,6 +7,7 @@ import express from 'express';
 import { validatePolicy } from '../src/config.js';
 import { createAudio } from '../src/network/audio.js';
 import { createNetwork } from '../src/network/index.js';
+import { openApproved } from '../src/network/transport.js';
 import { audioResponse, singleRange } from '../src/network/audio-profile.js';
 import { createCore } from '../src/core.js';
 
@@ -202,4 +203,85 @@ test('installed-host control requires Origin/CSRF/protocol; native GET uses sess
     assert.equal((await fetch(path, { headers: { 'x-test-user': 'alice', Range: 'bytes=0-1,4-5' } })).status, 400);
     assert.doesNotMatch(JSON.stringify(logs), /signature|private-cookie|private-auth|alice|voice\.mp3/);
     assert.doesNotMatch(JSON.stringify(logs), new RegExp(ticket.accessId));
+});
+
+test('proxy dnsResolution works for audio access/stream/Range, isolates dead remote CONNECT errors, and releases tunnel slots on abort', async t => {
+    const authorities = [];
+    let connectMode = '502';
+    const sockets = new Set();
+    const proxy = http.createServer();
+    proxy.on('connection', s => { sockets.add(s); s.once('close', () => sockets.delete(s)); });
+    proxy.on('connect', (req, client) => {
+        authorities.push(req.url);
+        if (connectMode === '502') { client.end('HTTP/1.1 502 Bad Gateway\r\n\r\n'); return; }
+        if (connectMode === '407') { client.end('HTTP/1.1 407 Proxy Authentication Required\r\n\r\n'); return; }
+        if (connectMode === 'stall') { client.write('HTTP/1.1 200 Connection Established\r\n\r\n'); client.on('data', () => {}); return; }
+    });
+    proxy.listen(0, '127.0.0.1'); await once(proxy, 'listening');
+    t.after(async () => { for (const s of sockets) s.destroy(); await new Promise(resolve => proxy.close(resolve)); });
+
+    let dnsCalls = 0;
+    const forbiddenResolver = {
+        resolve4: async () => { dnsCalls++; return ['198.18.0.1']; },
+        resolve6: async () => { dnsCalls++; return []; },
+    };
+    const cfg = config({
+        transport: 'http-proxy',
+        proxyUrl: `http://127.0.0.1:${proxy.address().port}`,
+        dnsResolution: 'proxy',
+        allowlist: ['audio.example.com'],
+    }, { perUserConcurrency: 1, globalConcurrency: 1 });
+    assert.equal(cfg.policy.networkError, null);
+
+    // 1. Real proxy CONNECT error isolation & abort slot release.
+    const liveAudio = createAudio(cfg, { resolver: forbiddenResolver });
+    t.after(() => liveAudio.definition.shutdown());
+    assert.equal(liveAudio.definition.capabilities[0].constraints.dnsResolution, 'proxy');
+    const ticket = await access(liveAudio);
+    assert.equal(dnsCalls, 0);
+
+    connectMode = '502';
+    await assert.rejects(liveAudio.stream(ticket.accessId, 'alice', 'bytes=0-4', sink(), signal()), { code: 'REMOTE_UNAVAILABLE' });
+    assert.equal(liveAudio.definition.health().state, 'ready', 'CONNECT 502 must not degrade audio module');
+    assert.equal(authorities.at(-1), 'audio.example.com:443');
+
+    connectMode = 'stall';
+    const controller = new AbortController();
+    const stalled = liveAudio.stream(ticket.accessId, 'alice', 'bytes=0-4', sink(), controller.signal);
+    while (authorities.length < 2) await new Promise(resolve => setTimeout(resolve, 10));
+    await assert.rejects(liveAudio.stream(ticket.accessId, 'alice', 'bytes=0-4', sink(), signal()), { code: 'RESOURCE_BUSY' });
+    controller.abort();
+    await assert.rejects(stalled, { code: 'CLIENT_ABORTED' });
+    assert.equal(liveAudio.definition.health().state, 'ready', 'client abort must not degrade audio module');
+
+    connectMode = '407';
+    await assert.rejects(liveAudio.stream(ticket.accessId, 'alice', 'bytes=0-4', sink(), signal()), { code: 'TRANSPORT_UNAVAILABLE' });
+    assert.equal(liveAudio.definition.health().state, 'degraded');
+    assert.equal(dnsCalls, 0);
+
+    // 2. Same audio instance transitions degraded -> ready after proxy failure recovers and streams 206 Range.
+    const seen = [];
+    let simulateOutage = true;
+    const recoveringAudio = createAudio(cfg, {
+        resolver: forbiddenResolver,
+        open: async (target, policy, sig, tlsOpts, profile) => {
+            if (simulateOutage) return openApproved(target, policy, sig, tlsOpts, profile);
+            seen.push({ kind: target.kind, host: target.host, range: profile.range });
+            if (profile.range === 'bytes=2-5') return response(206, { 'content-range': 'bytes 2-5/10', 'content-length': '4' }, Buffer.from('2345'));
+            return response();
+        },
+    });
+    t.after(() => recoveringAudio.definition.shutdown());
+    const recoveringTicket = await access(recoveringAudio);
+    connectMode = '407';
+    await assert.rejects(recoveringAudio.stream(recoveringTicket.accessId, 'alice', 'bytes=2-5', sink(), signal()), { code: 'TRANSPORT_UNAVAILABLE' });
+    assert.equal(recoveringAudio.definition.health().state, 'degraded');
+    simulateOutage = false;
+    const out = sink();
+    await recoveringAudio.stream(recoveringTicket.accessId, 'alice', 'bytes=2-5', out, signal());
+    assert.equal(out.statusCode, 206);
+    assert.equal(out.bytes().toString(), '2345');
+    assert.equal(recoveringAudio.definition.health().state, 'ready', 'same degraded audio instance must recover to ready');
+    assert.deepEqual(seen, [{ kind: 'proxy-hostname', host: 'audio.example.com', range: 'bytes=2-5' }]);
+    assert.equal(dnsCalls, 0);
 });
