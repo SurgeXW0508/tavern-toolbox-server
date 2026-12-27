@@ -65,6 +65,7 @@ Optional administrator config lives at `<SillyTavern dataRoot>/tavern-toolbox-se
     "enabled": true,
     "transport": "http-proxy",
     "proxyUrl": "http://proxy.example.com:8080",
+    "dnsResolution": "local",
     "destinationPolicy": "allowlist-only",
     "allowlist": ["example.com", "*.example.com"],
     "allowHttp": false
@@ -73,7 +74,7 @@ Optional administrator config lives at `<SillyTavern dataRoot>/tavern-toolbox-se
 ```
 
 - `core.allowedOrigins`: exact trusted browser origins for unsafe POST mutations (not a CORS allowlist); omitting it disables mutations while preserving read-only status/data reads. Host session CSRF protection must also be active.
-- `network`: disabled by default. Transports are `direct` or explicit `http-proxy` (never inherits ST's process-wide proxy agents, never falls back to direct on proxy failure). `*.example.com` matches subdomains only; add apex domains separately. Network and Media image byte limits default to `64 MiB` (configurable up to `256 MiB`); Media per-user quota defaults to `2 GiB` (up to `1 TiB`).
+- `network`: disabled by default. Transports are `direct` or explicit `http-proxy` (never inherits ST's process-wide proxy agents, never falls back to direct on proxy failure). `dnsResolution` defaults to `"local"` (resolves hostnames locally, checks every IP against public unicast rules, and pins the approved IP); optional `"proxy"` is permitted **only** when `transport === "http-proxy"`, `destinationPolicy === "allowlist-only"`, and `allowHttp === false`, forwarding allowlisted HTTPS hostnames via `CONNECT <hostname>:443` so local Fake-IP or poisoned system DNS does not block proxy fetches while preserving TLS certificate/SNI checks. In `"proxy"` mode the configured proxy and egress are responsible for blocking private/loopback/link-local/reserved IPv4 and IPv6 destinations; prefer exact allowlist hosts and avoid broad wildcards on untrusted multi-tenant hosts. `*.example.com` matches subdomains only; add apex domains separately. Network and Media image byte limits default to `64 MiB` (configurable up to `256 MiB`); Media per-user quota defaults to `2 GiB` (up to `1 TiB`).
 - `network.policy` UI mutations: requires trusted ST admin (`profile.admin === true`), Protocol 1.0, Origin + CSRF, revision CAS, and an OS-owned process lock (Linux abstract Unix IPC / Windows named pipe). Writable only against the default config path (`TAVERN_TOOLBOX_SERVER_CONFIG` paths are read-only). Successful allowlist edits persist and activate immediately; up to `maxHosts` (`128`) canonical hostnames.
 - `audioAssets` (optional top-level policy): `quotaBytes` defaults `4 GiB` (ceiling `1 TiB`), `maxBytes` defaults `256 MiB` (ceiling `1 GiB`), `perUserConcurrency` `2`, `globalConcurrency` `4`; up to `4096` Assets and `512` Sources per user.
 - `video` (optional top-level policy): see [Video](docs/VIDEO.md). Missing Video policy disables Video cleanly without scanning directories.
@@ -84,8 +85,8 @@ Optional administrator config lives at `<SillyTavern dataRoot>/tavern-toolbox-se
 Merging a reviewed version bump to `main` runs `.github/workflows/release.yml`: it asserts `package.json` and both root versions in `package-lock.json` match, runs `npm ci --ignore-scripts`, `npm run audit:privacy`, and `npm run check`, creates an immutable annotated `vX.Y.Z` tag, and publishes a GitHub Release with source zip + `SHA256SUMS`.
 
 - **Backup**: stop SillyTavern (or take a consistent filesystem snapshot) and back up the entire `<ST user root>/tavern-toolbox-server/` directory together (including SQLite sidecars). Never copy or overwrite live SQLite databases.
-- **Upgrade order**: back up stopped data → upgrade **Server** → upgrade **Frontend** → refresh all open clients.
-- **Rollback**: pin installation to a previous release tag or exact commit. A code tag does not roll back SQLite schema upgrades (`Outfit Business Schema 2`, `Worldbook Schema 4`, `oracle-diagnosis-settings` v2, `oracle-advisor-story` v2); restore a matching pre-upgrade stopped backup if reverting across schema versions, and never delete `account-documents-v1` or `account-records-v1`.
+- **Upgrade order**: back up stopped data and `tavern-toolbox-server.config.json` → upgrade **Server** → optionally add `"dnsResolution": "proxy"` after verifying the new Server starts → upgrade **Frontend** → refresh all open clients.
+- **Rollback**: pin installation to a previous release tag or exact commit. If rolling back to Server `<= v0.19.0`, remove `network.dnsResolution` from `tavern-toolbox-server.config.json` (or restore the pre-upgrade config backup), because older versions reject unknown network keys and disable the `network` module while leaving other modules intact. A code tag does not roll back SQLite schema upgrades (`Outfit Business Schema 2`, `Worldbook Schema 4`, `oracle-diagnosis-settings` v2, `oracle-advisor-story` v2); restore a matching pre-upgrade stopped backup if reverting across schema versions, and never delete `account-documents-v1` or `account-records-v1`.
 
 ## Development checks & privacy
 

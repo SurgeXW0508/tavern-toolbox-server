@@ -59,3 +59,43 @@ test('existing explicit budgets remain authoritative and invalid/unsafe numeric 
     assert.equal(config({}, { perUserConcurrency: 17 }).networkError, 'INVALID_NETWORK_CONFIG');
     assert.equal(config({}, { requestsPerMinute: 601 }).networkError, 'INVALID_NETWORK_CONFIG');
 });
+
+test('dnsResolution defaults to local and allows proxy only for HTTPS allowlist-only http-proxy without breaking other modules', () => {
+    const legacy = config();
+    assert.equal(legacy.networkError, null);
+    assert.equal(legacy.network.dnsResolution, 'local');
+
+    const proxyOk = config({}, {
+        transport: 'http-proxy',
+        proxyUrl: 'http://127.0.0.1:7890',
+        dnsResolution: 'proxy',
+        destinationPolicy: 'allowlist-only',
+        allowHttp: false,
+    });
+    assert.equal(proxyOk.networkError, null);
+    assert.equal(proxyOk.network.dnsResolution, 'proxy');
+    assert.equal(createNetwork({ policy: proxyOk }).definition.capabilities[0].constraints.dnsResolution, 'proxy');
+
+    const proxyImplicitHttps = config({}, {
+        transport: 'http-proxy',
+        proxyUrl: 'http://127.0.0.1:7890',
+        dnsResolution: 'proxy',
+        destinationPolicy: 'allowlist-only',
+    });
+    assert.equal(proxyImplicitHttps.networkError, null);
+    assert.equal(proxyImplicitHttps.network.dnsResolution, 'proxy');
+
+    for (const invalid of [
+        { dnsResolution: 'invalid' },
+        { dnsResolution: true },
+        { transport: 'direct', dnsResolution: 'proxy' },
+        { transport: 'http-proxy', proxyUrl: 'http://127.0.0.1:7890', dnsResolution: 'proxy', destinationPolicy: 'restricted-public' },
+        { transport: 'http-proxy', proxyUrl: 'http://127.0.0.1:7890', dnsResolution: 'proxy', allowHttp: true },
+    ]) {
+        const result = config({}, invalid);
+        assert.equal(result.networkError, 'INVALID_NETWORK_CONFIG');
+        assert.equal(result.network.enabled, false);
+        assert.equal(result.mediaError, null, 'invalid network config stays isolated from other modules');
+        assert.equal(result.audioError, null, 'invalid network config stays isolated from audio policy');
+    }
+});

@@ -31,7 +31,8 @@ export async function openRelay(url, policy, profile, signal, { resolver, open =
         try { connection = await open(target, policy, signal, {}, profile); }
         catch (error) {
             if (signal.aborted) fail('CLIENT_ABORTED');
-            if (error?.message === 'REMOTE_TIMEOUT') fail('REMOTE_TIMEOUT');
+            if (error?.code === 'REMOTE_TIMEOUT' || error?.message === 'REMOTE_TIMEOUT') fail('REMOTE_TIMEOUT');
+            if (error instanceof NetworkFailure) throw error;
             fail(policy.transport === 'http-proxy' ? 'TRANSPORT_UNAVAILABLE' : 'REMOTE_UNAVAILABLE');
         }
         const { response, close } = connection;

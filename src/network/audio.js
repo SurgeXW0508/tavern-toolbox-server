@@ -124,7 +124,8 @@ export function createAudio(config, { resolver, open, clock = () => Date.now() }
             capabilities: [{ id: 'network.remoteAudio', contract: { major: 1, minMinor: 0, maxMinor: 0 },
                 operations: ['create', 'inspect', 'release', 'stream'].map(id => ({ id, available: state === 'ready' })),
                 limits, constraints: { profiles: ['audio'], mimeTypes: AUDIO_MIME, finiteFilesOnly: true,
-                    singleRangeOnly: true, accessScope: 'current-user', transport: config.policy.network.transport || 'none' } }],
+                    singleRangeOnly: true, accessScope: 'current-user', transport: config.policy.network.transport || 'none',
+                    dnsResolution: config.policy.network.enabled ? (config.policy.network.dnsResolution || 'local') : 'none' } }],
             health: () => ({ state: transportFailed ? 'degraded' : state,
                 reasonCode: config.policy.audioError || config.policy.networkError
                     || (transportFailed ? 'TRANSPORT_UNAVAILABLE' : state === 'unavailable' ? 'ORIGIN_POLICY_MISSING' : null) }),

@@ -173,6 +173,36 @@ test('Network policy HTTP operations recheck admin, Origin and CSRF and never re
     const snapshot = await request(app.url, '/v1/status', { protocol: '1.0' });
     assert.doesNotMatch(JSON.stringify(snapshot.body), /img\.example|new\.example/);
     assert.equal(snapshot.body.data.capabilities.find(x => x.id === 'network.remoteFetch').constraints.allowlistEntryCount, 2);
+    assert.equal(snapshot.body.data.capabilities.find(x => x.id === 'network.remoteFetch').constraints.dnsResolution, 'local');
+    assert.equal(snapshot.body.data.capabilities.find(x => x.id === 'network.remoteAudio').constraints.dnsResolution, 'local');
+});
+
+test('v1 status exposes dnsResolution: proxy for image and audio capabilities when configured', async t => {
+    const core = await createCore({
+        logger: quiet,
+        policyOptions: {
+            configPath: '/fixture/proxy-dns.json',
+            read: async () => JSON.stringify({
+                schemaVersion: 1,
+                core: { allowedOrigins: ['https://example.invalid'] },
+                network: {
+                    enabled: true,
+                    transport: 'http-proxy',
+                    proxyUrl: 'http://127.0.0.1:7890',
+                    dnsResolution: 'proxy',
+                    destinationPolicy: 'allowlist-only',
+                    allowlist: ['img.example.com'],
+                    allowHttp: false,
+                },
+            }),
+        },
+    });
+    const app = await host(core);
+    t.after(async () => { await app.close(); await core.shutdown(); });
+    const status = await request(app.url, '/v1/status', { protocol: '1.0' });
+    assert.equal(status.code, 200);
+    assert.equal(status.body.data.capabilities.find(x => x.id === 'network.remoteFetch').constraints.dnsResolution, 'proxy');
+    assert.equal(status.body.data.capabilities.find(x => x.id === 'network.remoteAudio').constraints.dnsResolution, 'proxy');
 });
 
 test('real HTTP discovery: exact product, read-only routes, version contract and no-store', async t => {

@@ -77,7 +77,7 @@ function validateAudio(value) {
 function validateNetwork(value) {
     if (value === undefined) return DEFAULT_POLICY.network;
     if (!value || typeof value !== 'object' || Array.isArray(value)
-        || Object.keys(value).some(key => !['enabled', 'transport', 'proxyUrl', 'destinationPolicy', 'allowlist',
+        || Object.keys(value).some(key => !['enabled', 'transport', 'proxyUrl', 'dnsResolution', 'destinationPolicy', 'allowlist',
             'allowHttp', ...Object.keys(NETWORK_DEFAULTS)].includes(key))) throw new Error('INVALID_NETWORK_CONFIG');
     if (value.enabled !== true && value.enabled !== false) throw new Error('INVALID_NETWORK_CONFIG');
     if (!value.enabled) return Object.freeze({ enabled: false });
@@ -91,6 +91,8 @@ function validateNetwork(value) {
                 throw new Error();
         } catch { throw new Error('INVALID_NETWORK_CONFIG'); }
     } else if (value.proxyUrl !== undefined) throw new Error('INVALID_NETWORK_CONFIG');
+    const dnsResolution = value.dnsResolution === undefined ? 'local' : value.dnsResolution;
+    if (!['local', 'proxy'].includes(dnsResolution)) throw new Error('INVALID_NETWORK_CONFIG');
     if (!['allowlist-only', 'restricted-public'].includes(value.destinationPolicy)) throw new Error('INVALID_NETWORK_CONFIG');
     if (!Array.isArray(value.allowlist) || value.allowlist.length > MAX_ALLOWLIST_ENTRIES) throw new Error('INVALID_NETWORK_CONFIG');
     const allowlist = value.allowlist.map(entry => {
@@ -101,13 +103,16 @@ function validateNetwork(value) {
     });
     if (new Set(allowlist).size !== allowlist.length) throw new Error('INVALID_NETWORK_CONFIG');
     if (value.allowHttp !== undefined && typeof value.allowHttp !== 'boolean') throw new Error('INVALID_NETWORK_CONFIG');
+    if (dnsResolution === 'proxy' && (transport !== 'http-proxy' || value.destinationPolicy !== 'allowlist-only' || value.allowHttp === true)) {
+        throw new Error('INVALID_NETWORK_CONFIG');
+    }
     const limits = {};
     for (const [key, fallback] of Object.entries(NETWORK_DEFAULTS)) {
         const supplied = value[key] === undefined ? fallback : value[key];
         if (!Number.isSafeInteger(supplied) || supplied <= 0 || supplied > NETWORK_CEILINGS[key]) throw new Error('INVALID_NETWORK_CONFIG');
         limits[key] = supplied;
     }
-    return Object.freeze({ enabled: true, transport, proxyUrl: value.proxyUrl,
+    return Object.freeze({ enabled: true, transport, proxyUrl: value.proxyUrl, dnsResolution,
         destinationPolicy: value.destinationPolicy, allowlist: Object.freeze(allowlist),
         allowHttp: value.allowHttp === true, ...limits });
 }
