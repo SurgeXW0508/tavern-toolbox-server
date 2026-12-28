@@ -319,14 +319,34 @@ test('HTTP exposes outfit-chat-wear, outfit-bindings, lightweight meta, and atom
     assert.equal(staleOldPut.status, 409);
     assert.equal((await staleOldPut.json()).error.code, 'BUSINESS_WEAR_MIGRATED');
 
-    // 4. Bob: non-empty legacy wearStates requires clearLegacyWearStates: true and exact revision
+    // 4. Bob: non-empty legacy wearStates + legacy chat-scoped asset rewritten atomically on cutover
+    const bobDocWithChatAsset = sampleLegacyOutfitDocument({ withWear: true });
+    bobDocWithChatAsset.assets.push({
+        ...bobDocWithChatAsset.assets[0],
+        id: 'item-chat-legacy',
+        name: 'Chat Umbrella',
+        scope: { type: 'chat', id: 'chat-alpha', label: 'Chat' },
+    });
     const bobPut = await fetch(`${base}/v1/business/collections/outfit`, {
         method: 'PUT',
         headers: headersFor('bob', bobStatus.contextId),
-        body: JSON.stringify({ schemaVersion: 2, revision: 0, document: sampleLegacyOutfitDocument({ withWear: true }) }),
+        body: JSON.stringify({ schemaVersion: 2, revision: 0, document: bobDocWithChatAsset }),
     });
     assert.equal(bobPut.status, 200);
     assert.equal((await bobPut.json()).data.wearCutover, false);
+
+    // Reject invalid chatScopeRewrites (non-chat asset or bad scopeId prefix)
+    const bobCutBadRewrite = await fetch(`${base}/v1/business/collections/outfit/wear-cutover`, {
+        method: 'POST',
+        headers: headersFor('bob', bobStatus.contextId),
+        body: JSON.stringify({
+            schemaVersion: 2,
+            expectedRevision: 1,
+            clearLegacyWearStates: true,
+            chatScopeRewrites: [{ assetId: 'item-1', scopeId: 'chat-v2:abcdef123456' }],
+        }),
+    });
+    assert.equal(bobCutBadRewrite.status, 422);
 
     // Reject clearLegacyWearStates: false when legacy wearStates exist
     const bobCutRefuse = await fetch(`${base}/v1/business/collections/outfit/wear-cutover`, {
@@ -346,17 +366,23 @@ test('HTTP exposes outfit-chat-wear, outfit-bindings, lightweight meta, and atom
     assert.equal(bobCutStale.status, 409);
     assert.equal((await bobCutStale.json()).error.code, 'BUSINESS_CONFLICT');
 
-    // Atomic clear & cutover
+    // Atomic clear & cutover + chat scope rewrite
     const bobCutOk = await fetch(`${base}/v1/business/collections/outfit/wear-cutover`, {
         method: 'POST',
         headers: headersFor('bob', bobStatus.contextId),
-        body: JSON.stringify({ schemaVersion: 2, expectedRevision: 1, clearLegacyWearStates: true }),
+        body: JSON.stringify({
+            schemaVersion: 2,
+            expectedRevision: 1,
+            clearLegacyWearStates: true,
+            chatScopeRewrites: [{ assetId: 'item-chat-legacy', scopeId: 'chat-v2:abcdef123456' }],
+        }),
     });
     assert.equal(bobCutOk.status, 200);
     const bobCutData = (await bobCutOk.json()).data;
     assert.equal(bobCutData.wearCutover, true);
     assert.equal(bobCutData.revision, 2);
     assert.equal(bobCutData.clearedCount, 1);
+    assert.equal(bobCutData.rewrittenScopeCount, 1);
 
     // Idempotent retry after network drop (with previous expectedRevision) returns success without double-bumping
     const bobCutRetry = await fetch(`${base}/v1/business/collections/outfit/wear-cutover`, {
@@ -370,14 +396,15 @@ test('HTTP exposes outfit-chat-wear, outfit-bindings, lightweight meta, and atom
     assert.equal(bobRetryData.revision, 2);
     assert.equal(bobRetryData.clearedCount, 0);
 
-    // Confirm Bob's document now has empty wearStates and preserved assets/persons
+    // Confirm Bob's document now has empty wearStates, preserved assets/persons, and rewritten chat-v2 scope
     const bobRead = await fetch(`${base}/v1/business/collections/outfit?schemaVersion=2`, {
         headers: headersFor('bob', bobStatus.contextId),
     });
     const bobDoc = (await bobRead.json()).data;
     assert.equal(bobDoc.wearCutover, true);
     assert.deepEqual(bobDoc.document.wearStates, []);
-    assert.equal(bobDoc.document.assets.length, 1);
+    assert.equal(bobDoc.document.assets.length, 2);
+    assert.equal(bobDoc.document.assets.find(a => a.id === 'item-chat-legacy').scope.id, 'chat-v2:abcdef123456');
     assert.equal(bobDoc.document.persons.length, 1);
 
     // 5. Cold restart preserves wearCutover and keeps SQLite PRAGMA user_version = 1 with only collections table

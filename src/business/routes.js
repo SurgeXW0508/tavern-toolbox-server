@@ -43,10 +43,11 @@ export function attachBusinessRoutes(router, { config, send, failure, logger, no
         }
     };
 
-    const jsonBody = (req, expectedKeys, maxBytes) => {
+    const jsonBody = (req, expectedKeySets, maxBytes) => {
+        const allowed = Array.isArray(expectedKeySets) ? expectedKeySets : [expectedKeySets];
         if (!/^application\/json(?:\s*;|\s*$)/i.test(req.headers?.['content-type'] || '')
             || !req.body || typeof req.body !== 'object' || Array.isArray(req.body)
-            || Object.keys(req.body).sort().join(',') !== expectedKeys
+            || !allowed.includes(Object.keys(req.body).sort().join(','))
             || Buffer.byteLength(JSON.stringify(req.body)) > maxBytes) {
             throw new BusinessFailure('INVALID_REQUEST');
         }
@@ -56,9 +57,13 @@ export function attachBusinessRoutes(router, { config, send, failure, logger, no
     router.get('/v1/business/collections/:namespace/meta', run('meta', false, 4096, (req, context) =>
         business.meta(context, req.params.namespace, Number(req.query?.schemaVersion))));
     router.post('/v1/business/collections/:namespace/wear-cutover', run('wearCutover', true, 4096, (req, context) => {
-        const body = jsonBody(req, 'clearLegacyWearStates,expectedRevision,schemaVersion', 4096);
+        const body = jsonBody(req, [
+            'clearLegacyWearStates,expectedRevision,schemaVersion',
+            'chatScopeRewrites,clearLegacyWearStates,expectedRevision,schemaVersion',
+        ], 512 * 1024);
         return business.wearCutover(context, req.params.namespace, body.schemaVersion, body.expectedRevision, {
             clearLegacyWearStates: body.clearLegacyWearStates,
+            chatScopeRewrites: body.chatScopeRewrites ?? [],
         });
     }));
     router.get('/v1/business/collections/:namespace', run('read', false, MAX_BUSINESS_BYTES + 65536, (req, context) =>

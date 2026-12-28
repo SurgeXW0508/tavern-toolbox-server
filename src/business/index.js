@@ -78,13 +78,14 @@ export function createBusiness(config, media, coordinate = async (_context, work
             contract.validate(result.document);
             return result;
         },
-        async wearCutover(context, namespace, schemaVersion, expectedRevision, { clearLegacyWearStates = false } = {}) {
+        async wearCutover(context, namespace, schemaVersion, expectedRevision, { clearLegacyWearStates = false, chatScopeRewrites = [] } = {}) {
             return coordinate(context, async () => {
                 if (namespace !== OUTFIT_NAMESPACE) throw new BusinessFailure('BUSINESS_CONSUMER_UNAVAILABLE');
                 const contract = consumer(namespace, schemaVersion);
                 const target = await store(context);
                 return target.activateWearCutover(namespace, schemaVersion, expectedRevision, {
                     clearLegacyWearStates,
+                    chatScopeRewrites,
                     emptyDocument: contract.empty(),
                     validate: contract.validate,
                 });

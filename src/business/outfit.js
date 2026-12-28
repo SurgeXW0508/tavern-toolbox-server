@@ -132,7 +132,10 @@ function validateDocument(document, version) {
         wears.add(key);
         const check = (assetId, kind) => {
             const target = assets.get(assetId);
-            if (!target || target.kind !== kind || target.scope.type === 'chat' && target.scope.id !== item.chatId
+            const chatScopeMismatch = target?.scope?.type === 'chat'
+                && !target.scope.id.startsWith('chat-v2:')
+                && target.scope.id !== item.chatId;
+            if (!target || target.kind !== kind || chatScopeMismatch
                 || target.ownerPersonId && target.ownerPersonId !== item.personId) invalid();
             return target;
         };

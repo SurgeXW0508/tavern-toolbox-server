@@ -172,10 +172,21 @@ export class BusinessStore {
         }
     }
 
-    activateWearCutover(namespace, schemaVersion, expectedRevision, { clearLegacyWearStates = false, emptyDocument, validate } = {}) {
+    activateWearCutover(namespace, schemaVersion, expectedRevision, { clearLegacyWearStates = false, chatScopeRewrites = [], emptyDocument, validate } = {}) {
         if (!NAMESPACE.test(namespace) || !Number.isSafeInteger(expectedRevision) || expectedRevision < 0
-            || typeof clearLegacyWearStates !== 'boolean') {
+            || typeof clearLegacyWearStates !== 'boolean' || !Array.isArray(chatScopeRewrites) || chatScopeRewrites.length > 5000) {
             throw new BusinessFailure('INVALID_REQUEST');
+        }
+        const rewriteMap = new Map();
+        for (const item of chatScopeRewrites) {
+            if (!item || typeof item !== 'object' || Array.isArray(item)
+                || Object.keys(item).sort().join(',') !== 'assetId,scopeId'
+                || typeof item.assetId !== 'string' || !/^[a-z0-9][a-z0-9._:-]{0,127}$/i.test(item.assetId)
+                || typeof item.scopeId !== 'string' || !/^chat-v2:[a-z0-9_-]{8,128}$/i.test(item.scopeId)
+                || rewriteMap.has(item.assetId)) {
+                throw new BusinessFailure('INVALID_REQUEST');
+            }
+            rewriteMap.set(item.assetId, item.scopeId);
         }
         let begun = false;
         try {
@@ -194,6 +205,7 @@ export class BusinessStore {
                     wearCutover: true,
                     wearCutoverAt: existingCutover.wearCutoverAt,
                     clearedCount: 0,
+                    rewrittenScopeCount: 0,
                 };
             }
             if (actualRevision !== expectedRevision) throw new BusinessFailure('BUSINESS_CONFLICT');
@@ -211,18 +223,45 @@ export class BusinessStore {
             let nextRevision = actualRevision;
             let nextUpdatedAt = row?.updated_at ?? null;
             let clearedCount = 0;
-            if (legacyCount > 0 && clearLegacyWearStates) {
-                const nextDoc = { ...document, wearStates: [] };
-                validate?.(nextDoc, document);
-                const json = JSON.stringify(nextDoc);
-                if (typeof json !== 'string' || Buffer.byteLength(json) > MAX_BUSINESS_BYTES) {
-                    throw new BusinessFailure('BUSINESS_TOO_LARGE');
+            let rewrittenScopeCount = 0;
+            const needsDocumentUpdate = (legacyCount > 0 && clearLegacyWearStates) || rewriteMap.size > 0;
+            if (needsDocumentUpdate) {
+                const seenAssets = new Set();
+                const nextAssets = (Array.isArray(document?.assets) ? document.assets : []).map(asset => {
+                    seenAssets.add(asset.id);
+                    const nextScopeId = rewriteMap.get(asset.id);
+                    if (!nextScopeId) return asset;
+                    if (asset.scope?.type !== 'chat') throw new BusinessFailure('BUSINESS_DATA_INVALID');
+                    if (asset.scope.id === nextScopeId) return asset;
+                    rewrittenScopeCount += 1;
+                    return { ...asset, scope: { ...asset.scope, id: nextScopeId }, updatedAt: cutoverAt };
+                });
+                for (const assetId of rewriteMap.keys()) {
+                    if (!seenAssets.has(assetId)) throw new BusinessFailure('BUSINESS_DATA_INVALID');
                 }
-                nextRevision = actualRevision + 1;
-                nextUpdatedAt = cutoverAt;
-                clearedCount = legacyCount;
-                this.db.prepare(`UPDATE collections SET revision=?, document=?, updated_at=? WHERE namespace=?`)
-                    .run(nextRevision, json, nextUpdatedAt, namespace);
+                const nextDoc = {
+                    ...document,
+                    assets: nextAssets,
+                    wearStates: clearLegacyWearStates ? [] : (document?.wearStates || []),
+                };
+                if (clearedCount === 0 && legacyCount > 0 && clearLegacyWearStates) clearedCount = legacyCount;
+                if (clearedCount > 0 || rewrittenScopeCount > 0) {
+                    validate?.(nextDoc, document);
+                    const json = JSON.stringify(nextDoc);
+                    if (typeof json !== 'string' || Buffer.byteLength(json) > MAX_BUSINESS_BYTES) {
+                        throw new BusinessFailure('BUSINESS_TOO_LARGE');
+                    }
+                    nextRevision = actualRevision + 1;
+                    nextUpdatedAt = cutoverAt;
+                    if (row) {
+                        this.db.prepare(`UPDATE collections SET revision=?, document=?, updated_at=? WHERE namespace=?`)
+                            .run(nextRevision, json, nextUpdatedAt, namespace);
+                    } else {
+                        this.db.prepare(`INSERT INTO collections (namespace, schema_version, revision, document, updated_at)
+                            VALUES (?, ?, ?, ?, ?)`)
+                            .run(namespace, schemaVersion, nextRevision, json, nextUpdatedAt);
+                    }
+                }
             }
             const metaJson = JSON.stringify({ wearCutover: true, wearCutoverAt: cutoverAt });
             this.db.prepare(`INSERT INTO collections (namespace, schema_version, revision, document, updated_at)
@@ -239,6 +278,7 @@ export class BusinessStore {
                 wearCutover: true,
                 wearCutoverAt: cutoverAt,
                 clearedCount,
+                rewrittenScopeCount,
             };
         } catch (error) {
             if (begun) this.db.exec('ROLLBACK');
