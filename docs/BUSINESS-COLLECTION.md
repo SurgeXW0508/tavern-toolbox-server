@@ -24,10 +24,12 @@ All routes require the authenticated ST session and `X-TTB-Protocol: 1.0`; respo
 
 | Operation | Request | Result |
 | --- | --- | --- |
-| Read | `GET /v1/business/collections/outfit?schemaVersion=2` | `{namespace,schemaVersion,revision,document,updatedAt}` |
-| Commit | `PUT /v1/business/collections/outfit` JSON `{schemaVersion:2,revision,document}` | New revision and committed document |
+| Meta | `GET /v1/business/collections/outfit/meta?schemaVersion=2` | `{namespace,schemaVersion,revision,wearCutover,updatedAt}` (lightweight freshness check without full body) |
+| Read | `GET /v1/business/collections/outfit?schemaVersion=2` | `{namespace,schemaVersion,revision,document,wearCutover,updatedAt}` |
+| Commit | `PUT /v1/business/collections/outfit` JSON `{schemaVersion:2,revision,document}` | New revision and committed document (rejects legacy `wearStates` after `wearCutover` with `BUSINESS_WEAR_MIGRATED`) |
+| Wear Cutover | `POST /v1/business/collections/outfit/wear-cutover` JSON `{schemaVersion:2,expectedRevision,clearLegacyWearStates,chatScopeRewrites?}` | Atomically marks `wearCutover`, clears legacy `wearStates`, and applies optional `chat-v2` scope rewrites under CAS |
 
-Commit also requires the trusted same-origin Origin and active ST CSRF token. The public capability is `business.collections` contract 1.0 with `read` and `commit`, an Outfit consumer schema declaration, a 2 MiB document bound and collection CAS semantics. The server does not accept a client-selected user, arbitrary namespace registration or generic query language. Invalid body or graph is rejected; old revision is HTTP 409 `BUSINESS_CONFLICT`; unsupported consumer/schema and unavailable Store have separate codes. SillyTavern's global JSON parser precedes this plugin, so enforce an ingress JSON body limit on the NAS as already required for Network.
+Commit and Wear Cutover also require the trusted same-origin Origin and active ST CSRF token. Assets support composite `chat-v2` scopes (`scope.type === "chat-v2"` with `{kind, owner, chat}`) so chat-scoped items/outfits/wardrobes stay isolated across different characters sharing a chat ID. The public capability is `business.collections` contract 1.0 with `read`, `commit`, `meta`, and `wearCutover`, an Outfit consumer schema declaration, a 2 MiB document bound and collection CAS semantics. The server does not accept a client-selected user, arbitrary namespace registration or generic query language. Invalid body or graph is rejected; old revision is HTTP 409 `BUSINESS_CONFLICT`; unsupported consumer/schema and unavailable Store have separate codes. SillyTavern's global JSON parser precedes this plugin, so enforce an ingress JSON body limit on the NAS as already required for Network.
 
 The Server Media Store remains separate. A successfully imported Media Asset may remain unreferenced if Business commit fails. A cold backup must include both Business and Media roots while SillyTavern is stopped; a code tag does not restore data. A damaged or missing Media Asset never removes its Business record.
 

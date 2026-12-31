@@ -26,11 +26,12 @@ Both routes require authenticated ST user, `X-TTB-Protocol: 1.0` and exact `X-TT
 
 Errors: `INVALID_REQUEST` (400), `CSRF_REJECTED` (403), `DOCUMENT_NOT_REGISTERED` (404), `DOCUMENT_SCHEMA_INCOMPATIBLE` / `REVISION_CONFLICT` / `CONTEXT_CHANGED` (409), `DOCUMENT_TOO_LARGE` (413), `DOCUMENT_INVALID` (422), `DOCUMENT_STORE_UNAVAILABLE` (503).
 
-### Registered Account Document Consumers (14)
+### Registered Account Document Consumers (15)
 
 | Consumer ID | Schema | Max bytes | Payload summary & key limits |
 | --- | ---: | ---: | --- |
 | `outfit-settings` | 1 | 1 MiB | `settingsVersion: 5`, `injectionEnabled`, `injectionPosition` (`compatibility\|balanced\|constraint`), `activeNarrativePresetId`, `customNarrativePresets` (`≤128`, `≤96 KiB`/preset, prompt `≤8000` UTF-16 units; rejects builtin IDs `balanced/first-reveal/subtle/state-first`) |
+| `outfit-bindings` | 1 | 64 KiB | `{schemaVersion:1,bindings,updatedAt}` (`≤500` explicit `character:*`/`persona:*` -> `personId` mappings; soft references shared across devices) |
 | `worldbook-discovery-settings` | 1 | 256 KiB | 12 long-term fields (`promptId`, `connectionId`, `count`/`historyDepth` 1–100, `contextBudget` 4096–1048576, `extractRules`/`excludeRules` `≤40` `{start,end}` `≤200` chars, toggles, `worldbookMode`, `worldbookSelections` `≤128` books / `≤512` per book / `≤4096` total) |
 | `worldbook-discovery-prompts` | 1 | 2 MiB | `{schemes}` (`≤128` custom schemes, `schemaVersion: 2`, `factory: false`, `≤512 KiB`/scheme, rejects `balanced`; `≤107` ordered blocks incl. 7 required system blocks; content `≤30000` UTF-16 units) |
 | `oracle-advisor-settings` | 1 | 2 MiB | `{advisor,arc,guidanceDepth}` (`settingsVersion` 4/3/6, `quickCommands ≤50`, `cloud:<id>` or empty connection ref, `≤100` custom profiles/domain, `≤128` recipe nodes, text node `≤60000` chars, `guidanceDepth` 0–10000; `reconcileCommit` preserves `v5+` fields) |
@@ -62,10 +63,11 @@ Independent of `account.documents` and `business.collections`. Production consum
 - **Errors**: `INVALID_REQUEST`/`RECORD_ID_INVALID`/`RECORD_CURSOR_INVALID` (400), `CSRF_REJECTED` (403), `RECORD_CONSUMER_NOT_REGISTERED`/`RECORD_NOT_FOUND` (404), `REVISION_CONFLICT`/`RECORD_DELETED`/`RECORD_COLLECTION_FULL`/`RECORD_SCHEMA_INCOMPATIBLE`/`CONTEXT_CHANGED`/`PROTOCOL_INCOMPATIBLE` (409), `RECORD_TOO_LARGE` (413), `RECORD_INVALID` (422), `RECORD_STORE_BUSY`/unavailable/corrupt (503).
 - **Oracle chat identities**: `{kind:'character'|'group',owner:string,chat:string}` (nonempty `≤512` chars); frontend derives SHA-256 record IDs. Oracle connection refs are empty or `cloud:[A-Za-z0-9_-]{1,96}`.
 
-### Registered Account Record Consumers (29)
+### Registered Account Record Consumers (30)
 
 | Consumer ID | Schema | Deletable | Per-record / count / total storage budgets | Payload & domain invariants |
 | --- | ---: | --- | --- | --- |
+| `outfit-chat-wear` | 1 | no | 256 KiB / 10,000 / 64 MiB | `{schemaVersion:1,identity:{kind,owner,chat},paused,entries,updatedAt}` (`entries ≤200`, `outfitComponents ≤200`, lists `≤500`; `lifecycle: persistent\|once\|paused`, `onceToken`/`consumedOnceToken`, `sceneOutfitIds`, disjoint `extraItemIds`/`removedItemIds`) |
 | `oracle-advisor-thread-index` | 1 | no | 2 MiB / 4,000 / 128 MiB | `{identity,threads}` (`≤50` threads/chat) |
 | `oracle-advisor-threads` | 1 | yes | 2 MiB / 10,000 / 128 MiB | `{identity,thread}` (messages with content/prompt/failed/meta) |
 | `oracle-advisor-workspace` | 1 | yes | 2 MiB / 4,000 / 128 MiB | `{identity,threadId,draft,loreSelection}` (`draft ≤1,000,000` chars, `≤128` books / `≤8192` UIDs) |
@@ -111,7 +113,7 @@ Independent of `account.documents` and `business.collections`. Production consum
 - **`network.remoteFetch` 1.0**: `POST /v1/network/fetch` (`{url, profile: "image"}`, Origin + CSRF + Protocol 1.0) → binary JPEG/PNG/WebP/GIF/AVIF with `no-store`/`nosniff`, capability constraint `dnsResolution` (`local|proxy|none`), and default limits `perUserConcurrency: 6` (ceiling 16), `globalConcurrency: 12` (ceiling 32), `requestsPerMinute: 180` (ceiling 600); `media.assets` / `localization.characters` remote import negotiates ingestible JPEG/PNG/WebP/GIF via `Accept` and rejects raw AVIF with `415 UNSUPPORTED_MEDIA_TYPE` (errors use JSON envelope; allowlist rejection may include `error.details.hostname` only). Schema/fixture: `network.remoteFetch-1.0.*`.
 - **`network.policy` 1.0**: `GET /v1/network/policy`, `POST /v1/network/policy/add` (`{host,includeSubdomains,revision}`), `POST /v1/network/policy/remove` (`{host,revision}`). Admin-only (`profile.admin === true`), hostname-only (`maxHosts` advertised, default 128), OS-owned process lock (`POLICY_BUSY`), CAS (`POLICY_CONFLICT`).
 - **`ai.connections` 1.0**: `GET /v1/ai/connections` (metadata + `hasKey`, never API key), `POST /v1/ai/connections/commands` (`operation: save|delete|default`, `expectedRevision`), `POST /v1/ai/connections/credential` (exact `id`/`revision` → bound metadata + key). Max 64 profiles, 256 models/profile, 32 KiB/profile, 240 KiB list, 8192-char key.
-- **`business.collections` 1.0**: Outfit Business Collection (`BUSINESS_STORAGE_VERSION` 1, Outfit Business Schema 2 with atomic `1 → 2` multi-outfit migration on first read; old clients fail closed). See [Business Collection](../docs/BUSINESS-COLLECTION.md).
+- **`business.collections` 1.0**: Outfit Business Collection (`BUSINESS_STORAGE_VERSION` 1, Outfit Business Schema 2 with atomic `1 → 2` multi-outfit migration on first read; old clients fail closed), plus lightweight `GET /v1/business/collections/:namespace/meta?schemaVersion=2` (`revision` + `wearCutover`), atomic `POST /v1/business/collections/:namespace/wear-cutover` (`clearLegacyWearStates`, optional `chatScopeRewrites`), and composite `chat-v2` asset scopes. See [Business Collection](../docs/BUSINESS-COLLECTION.md).
 
 ## Media, Localization & Governance
 
