@@ -1,6 +1,6 @@
 # Protocol 1.0 — Public Wire Contracts
 
-This directory holds the language-neutral JSON Schemas and public fixtures for Protocol 1.0. The frontend keeps an independent copy of fixtures in `tests/fixtures/`. On a protocol change, update both deliberately and keep prior supported fixtures during the compatibility window.
+This directory holds Protocol 1.0 wire documentation, language-neutral reference JSON Schemas (`*.schema.json`), and public payload fixtures (`*.fixture.json`). Server tests assert directly against selected fixtures (`v1.0`, `genesis.account-1.0`, `audio.sources-1.0`, `preferences.audioRouting-1.0`), while `*.schema.json` files are reference contracts not wired into a JSON Schema test runner; the frontend repository retains only `tests/fixtures/server-core-v1.0.json` alongside paired live HTTP/SQLite contract tests. On any wire change, update fixtures/schemas deliberately and preserve backward compatibility within Protocol 1.0.
 
 ## Core discovery
 
@@ -58,8 +58,8 @@ Independent of `account.documents` and `business.collections`. Production consum
 | delete | `POST /v1/account/records/:consumer/:id/delete` | `{schemaVersion,expectedRevision}` → authoritative versioned tombstone (`status: deleted`, `payload: null`; requires `deletable: true`) |
 
 - **Pagination & quotas**: `(consumer, seq)` keyset index with HMAC cursor bound to consumer + `contextId` + first-page high water. Logical charged bytes = UTF-8 serialized payload + 256 metadata bytes + UTF-8 `recordId` bytes; deletion frees the active record slot and payload bytes. A tombstone keeps its metadata and ID charge. Use a fresh ID for new records.
-- **Tombstone retention**. Deletable consumers default to `maxRecords` tombstones and 30 days of retention (minimum 7 days). Only a delete exceeding the tombstone cap prunes the oldest eligible entries, exactly enough to fit. If too few have expired, the transaction rolls back with `RECORD_COLLECTION_FULL`. Expiry alone does not trigger cleanup.
-- **Consumer migrations**. Reading an older supported record applies its migration on demand. Read the current revision before committing changes.
+- **Tombstone retention**: deletable consumers default to `maxRecords` tombstones and 30 days of retention (minimum 7 days). Only a delete exceeding the tombstone cap prunes the oldest eligible entries, exactly enough to fit. If too few have expired, the transaction rolls back with `RECORD_COLLECTION_FULL`. Expiry alone does not trigger cleanup.
+- **Consumer migrations**: reading an older supported record applies its migration on demand. Read the current revision before committing changes.
 - **Errors**: `INVALID_REQUEST`/`RECORD_ID_INVALID`/`RECORD_CURSOR_INVALID` (400), `CSRF_REJECTED` (403), `RECORD_CONSUMER_NOT_REGISTERED`/`RECORD_NOT_FOUND` (404), `REVISION_CONFLICT`/`RECORD_DELETED`/`RECORD_COLLECTION_FULL`/`RECORD_SCHEMA_INCOMPATIBLE`/`CONTEXT_CHANGED`/`PROTOCOL_INCOMPATIBLE` (409), `RECORD_TOO_LARGE` (413), `RECORD_INVALID` (422), `RECORD_STORE_BUSY`/unavailable/corrupt (503).
 - **Oracle chat identities**: `{kind:'character'|'group',owner:string,chat:string}` (nonempty `≤512` chars); frontend derives SHA-256 record IDs. Oracle connection refs are empty or `cloud:[A-Za-z0-9_-]{1,96}`.
 
@@ -112,12 +112,33 @@ Independent of `account.documents` and `business.collections`. Production consum
 - **`network.remoteFetch` 1.0**: `POST /v1/network/fetch` (`{url, profile: "image"}`, Origin + CSRF + Protocol 1.0) → binary JPEG/PNG/WebP/GIF/AVIF with `no-store`/`nosniff`, capability constraint `dnsResolution` (`local|proxy|none`), and default limits `perUserConcurrency: 6` (ceiling 16), `globalConcurrency: 12` (ceiling 32), `requestsPerMinute: 180` (ceiling 600); `media.assets` / `localization.characters` remote import negotiates ingestible JPEG/PNG/WebP/GIF via `Accept` and rejects raw AVIF with `415 UNSUPPORTED_MEDIA_TYPE` (errors use JSON envelope; allowlist rejection may include `error.details.hostname` only). Schema/fixture: `network.remoteFetch-1.0.*`.
 - **`network.policy` 1.0**: `GET /v1/network/policy`, `POST /v1/network/policy/add` (`{host,includeSubdomains,revision}`), `POST /v1/network/policy/remove` (`{host,revision}`). Admin-only (`profile.admin === true`), hostname-only (`maxHosts` advertised, default 128), OS-owned process lock (`POLICY_BUSY`), CAS (`POLICY_CONFLICT`).
 - **`ai.connections` 1.0**: `GET /v1/ai/connections` (metadata + `hasKey`, never API key), `POST /v1/ai/connections/commands` (`operation: save|delete|default`, `expectedRevision`), `POST /v1/ai/connections/credential` (exact `id`/`revision` → bound metadata + key). Max 64 profiles, 256 models/profile, 32 KiB/profile, 240 KiB list, 8192-char key.
-- **`business.collections` 1.0**: Outfit Business Collection (`BUSINESS_STORAGE_VERSION` 1, Outfit Business Schema 2 with atomic `1 → 2` multi-outfit migration on first read; old clients fail closed), plus lightweight `GET /v1/business/collections/:namespace/meta?schemaVersion=2` (`revision` + `wearCutover`), atomic `POST /v1/business/collections/:namespace/wear-cutover` (`clearLegacyWearStates`, optional `chatScopeRewrites`), and composite `chat-v2` asset scopes. See [Business Collection](../docs/BUSINESS-COLLECTION.md).
+- **`business.collections` 1.0** (full domain semantics in [Business Collection](../docs/BUSINESS-COLLECTION.md); registered namespace `outfit` at `schemaVersion: 2`, `≤2 MiB`, `BUSINESS_STORAGE_VERSION` 1):
+  - `GET /v1/business/collections/:namespace/meta?schemaVersion=<N>` (`meta` — `{namespace,schemaVersion,revision,wearCutover,wearCutoverAt,updatedAt}`)
+  - `GET /v1/business/collections/:namespace?schemaVersion=<N>` (`read` — `{namespace,schemaVersion,revision,document,wearCutover,wearCutoverAt,updatedAt}`; triggers atomic `1 → 2` Outfit migration on first read)
+  - `PUT /v1/business/collections/:namespace` (`commit` — `{schemaVersion,revision,document}`; Origin + CSRF; rejects non-empty `wearStates` post-cutover with `BUSINESS_WEAR_MIGRATED` 409)
+  - `POST /v1/business/collections/:namespace/wear-cutover` (`wearCutover` — `{schemaVersion,expectedRevision,clearLegacyWearStates,chatScopeRewrites?}`; Origin + CSRF; one-way cutover + optional `chat` → `chat-v2` asset scope rewrites)
 
 ## Media, Localization & Governance
 
-- **`media.assets` 1.0**: user-private Originals + SQLite metadata, `media.assets/storage` usage summary, and optional `GET /v1/media/presentation?assetIds=[1..48 UUIDs]` (`{items:[{assetId,width,height,animated}],missingAssetIds}`, SQL metadata only, no file I/O). `DELETE /v1/media/assets/:id` is reference-aware (`MEDIA_REFERENCED` 409, `REFERENCE_ANALYSIS_INCOMPLETE` 503).
-- **`localization.characters` 1.0**: per-user Character Scopes keyed by PNG host filename + `create_date`. `POST /v1/localization/bindExisting` (`{hostId,displayName,url,revision,mediaRef}`), `POST /v1/localization/forget` (`{hostId,scopeId,revision}`).
+Full storage and coordinator semantics live in [Media & Governance](../docs/MEDIA-FOUNDATION.md).
+
+- **`media.assets` 1.0**:
+  - `POST /v1/media/import/local` (`localImport` — raw JPEG/PNG/WebP/GIF or `application/octet-stream` bytes; Origin + CSRF)
+  - `POST /v1/media/import/remote` (`remoteImport` — `{url}`, fetches via `network`; Origin + CSRF)
+  - `GET /v1/media/storage` (`storage` — `{assetCount,originalBytes,derivedBytes,totalBytes,quotaBytes,quotaState}`)
+  - `GET /v1/media/presentation?assetIds=<JSON array>` (`presentation` — 1–48 UUIDs, `X-TTB-Context` required → `{items:[{assetId,width,height,animated}],missingAssetIds}`, SQL metadata only)
+  - `GET /v1/media/assets/:id` (`metadata`) and `GET /v1/media/assets/:id/:variant` (`read`, `:variant` = `original|thumbnail`, authenticated session binary GET; optional `X-TTB-Media-Scope` enforces `X-TTB-Context` on `localImport` and `read`)
+  - `POST /v1/media/assets/:id/rebuild-thumbnail` (`rebuildThumbnail`; Origin + CSRF)
+  - `DELETE /v1/media/assets/:id` (`delete` — **legacy single-asset delete, unused by current frontend** which uses `POST /v1/governance/delete`; still enforces coordinator-locked reference analysis → `MEDIA_REFERENCED` 409 / `REFERENCE_ANALYSIS_INCOMPLETE` 503)
+  - `POST /v1/media/maintenance/cleanup` (`cleanupTechnicalGarbage` — **operator/maintenance route, unused by current frontend**; removes only physical orphan files and expired staging)
+- **`localization.characters` 1.0** (per-user Character Scopes in `business-v1` `character-localization-v2` schema 1, keyed by PNG `hostId` + `create_date`; `≤2000` scopes, `≤5000` bindings; POSTs `≤4 KiB` JSON with Origin + CSRF):
+  - `GET /v1/localization/catalog?hostId=<png>` (`read` → `{revision,current,detached}`)
+  - `POST /v1/localization/resolve` (`resolve` — `{hostId,url}` → `{scopeId,mediaRef,identityAvailable}`)
+  - `POST /v1/localization/localize` (`localize` — `{hostId,displayName,url,revision}` → remote import + CAS bind)
+  - `POST /v1/localization/bindExisting` (`bindExisting` — `{hostId,displayName,url,revision,mediaRef}` → healthy existing Server image bind without Network)
+  - `POST /v1/localization/unlocalize` (`unlocalize` — `{hostId,url,revision}` → CAS unbind)
+  - `POST /v1/localization/rebind` (`rebind` — `{hostId,displayName,scopeId,revision}` → reattach detached scope to empty current host)
+  - `POST /v1/localization/forget` (`forget` — `{hostId,scopeId,revision}` → drop detached scope record, retaining Media assets)
 - **`media.governance` 1.0** (`limit` 1–48 default 24, `search ≤160`, JSON `≤256 KiB`; capability constraints advertise `primaryReference`, `lastReferencedAt`, `animatedFilter`, `recentSort`):
   - `GET /v1/governance/summary` — authoritative storage, completeness, unreferenced & broken counts.
   - `GET /v1/governance/assets` / `GET /v1/governance/assets/:id` — SQL-paged assets with server-calculated reference state/count plus read-only `primaryReference` & `lastReferencedAt`; supports pre-pagination `animated=true` (`frame_count > 1`) and `sort=recent` (with optional `preferConsumer`); single-asset detail adds Original/Thumbnail health & paged references.
@@ -146,3 +167,12 @@ Storage schema 4, Summary wire schema 1, `featureVersion: 2` (`global`, `column`
 
 - **Video 1.0** (Video Schema 2, `video.foundation-1.0.*`, see [Video](../docs/VIDEO.md)): `GET /v1/video/roots`, `POST /v1/video/source-browse` (≤1000 entries, 50/page, 2/user & 8/global, 5-min TTL, ≤33 breadcrumbs; candidate entries expose read-only `mtimeMs`, `previewPath` → `GET|HEAD /v1/video/source-browse/candidates/:id/stream`, and optional `posterPreviewPath` → `GET /v1/video/source-browse/candidates/:id/poster`), `POST /v1/video/source-browse/cancel`, `POST /v1/video/register`, `GET /v1/video/items` (includes read-only `progress` summary matched to `sourceRevision`), `POST /v1/video/presentation` (1–48 UUIDs), `GET /v1/video/items/:id`, `POST /v1/video/items/:id/playback`, `GET|HEAD /v1/video/items/:id/stream?context=&version=` (Range 200/206/416, 4/user & 8/global), `POST /v1/video/items/:id/update` (`title`/`posterRef`), `GET /v1/video/operations/:operationId`, `GET /v1/video/items/:id/references` (first 100), `POST /v1/video/items/:id/unregister` (zero-ref check; never deletes NAS files), `POST /v1/video/items/:id/source` (relocate; resets progress & bumps `sourceRevision`), `GET|POST /v1/video/items/:id/progress` (independent CAS, `≤604800 s`, bounded writeId receipts).
 - **`outfit.video` 1.0** (independent `outfit-video-v1/relations.sqlite` schema 1, ≤6 videos/owner, `outfit.video-1.0.*`): `POST /v1/outfit/video/read`, `POST /v1/outfit/video/commands` (`add|replace|reorder|unlink`, 7-day / 10,000 receipts), `POST /v1/outfit/video/operation`.
+
+## Compatibility notes
+
+Protocol wire version remains `1.0`; clients negotiate capabilities, operations, constraints, and consumer `schemaVersion` values via `/v1/status`. Storage rollback rules live in [README — Storage schema & rollback table](../README.md#storage-schema--rollback-table).
+
+- **Unreleased**: Retired dormant `account.records` consumer `oracle-advisor-arc-workspace` (`29` registered record consumers; existing SQLite rows stay untouched on disk and answer `404 RECORD_CONSUMER_NOT_REGISTERED` unless rolled back to `<= v0.20.0`). Optional legacy `arc` fields inside `oracle-advisor-settings` and `oracle-advisor-story` remain accepted for stored-payload compatibility.
+- **v0.20.0**: Added `business.collections` operations `meta` and one-way `wearCutover` (with optional `chatScopeRewrites` and composite `chat-v2` asset scopes), `account.documents` consumer `outfit-bindings` (schema 1), and `account.records` consumer `outfit-chat-wear` (schema 1). Post-cutover legacy `wearStates` commits fail closed (`BUSINESS_WEAR_MIGRATED`).
+- **v0.19.1**: Added `network.dnsResolution` (`"local" | "proxy"`) config key and `dnsResolution` capability constraint on `network.remoteFetch` / `network.remoteAudio`; remove `network.dnsResolution` from `tavern-toolbox-server.config.json` before rolling back to `<= v0.19.0`.
+- **Earlier schema/protection milestones**: Genesis thread media projection (`account.records` SQLite 2 + `media.assets.constraints.genesisContext`), Outfit Business Schema `2` (`1 → 2` multi-outfit migration), `oracle-advisor-story` v2 & `oracle-diagnosis-settings` v2, Video Schema `2` + Worldbook Schema `4` + `outfit.video` Schema `1`, Audio Sources Schema `2`.
