@@ -45,7 +45,7 @@ npm ci --omit=dev --ignore-scripts
 node -e "import('sharp').then(m => console.log(m.default.versions.sharp))"
 ```
 
-Discovery uses `GET /api/plugins/tavern-toolbox-server/status` (bootstrap) and `GET /api/plugins/tavern-toolbox-server/v1/status` (`X-TTB-Protocol: 1.0`). In the frontend, inspect **设置 → 服务器与扩展能力**. If the plugin is absent, Toolbox operates in local mode.
+Discovery uses `GET /api/plugins/tavern-toolbox-server/status` (bootstrap) and `GET /api/plugins/tavern-toolbox-server/v1/status` (`X-TTB-Protocol: 1.0`). In the frontend, inspect the top-bar **服务中心** (`Service Center`). If the plugin is absent, Toolbox operates in local mode.
 
 - **Node & runtime requirements**: Core/Network require Node `>=20`; SQLite-backed modules require Node `>=22.13` (`node:sqlite`); Media additionally requires its locked native `sharp` binary to load inside the running container/OS. Unsupported optional modules degrade cleanly without disabling Core or Network.
 - **Code & host isolation**: never copy user data into the plugin code directory (the plugin never writes inside its code folder). Uses a dedicated plugin ID, route prefix and config filename with no CORS or cross-origin mode; see [Host integration](docs/ENGINEERING.md#host-integration--adjacent-plugin-boundaries).

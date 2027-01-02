@@ -36,8 +36,8 @@ Errors: `INVALID_REQUEST` (400), `CSRF_REJECTED` (403), `DOCUMENT_NOT_REGISTERED
 | `worldbook-discovery-prompts` | 1 | 2 MiB | `{schemes}` (`≤128` custom schemes, `schemaVersion: 2`, `factory: false`, `≤512 KiB`/scheme, rejects `balanced`; `≤107` ordered blocks incl. 7 required system blocks; content `≤30000` UTF-16 units) |
 | `oracle-advisor-settings` | 1 | 2 MiB | `{advisor,guidanceDepth,guidanceShouldScan?,arc?}` (`settingsVersion` 4/5/6, `quickCommands ≤50`, `cloud:<id>` or empty connection ref, `≤100` custom profiles/domain, `≤128` recipe nodes, text node `≤60000` chars, `guidanceDepth` 0–10000; optional legacy `arc` (settingsVersion 3) is validated only for stored-payload compatibility; `reconcileCommit` preserves `v5+` fields) |
 | `oracle-voice-personas` | 1 | 2 MiB | `{personas:[{id,label,description,voice,example,custom:true}]}` (`≤50` custom personas; 60/240/8000/8000 chars; builtin IDs rejected) |
-| `oracle-diagnosis-settings` | 2 | 2 MiB | `{settingsVersion:4,connectionId,recipe,promptProfiles}`; 5 protected sources; `diagnosis-rules.options.mode` (`mvu\|rules\|rules-only\|all`); one-way `1 → 2` migration fills missing mode without clobbering edits |
-| `oracle-correction-settings` | 1 | 2 MiB | `{settingsVersion:4,connectionId,fullRecipe,selectionRecipe,selectionContextBefore,selectionContextAfter,promptProfiles}` (`≤100` profiles, selection context 0–20) |
+| `oracle-diagnosis-settings` | 2 | 2 MiB | `{settingsVersion:4,connectionId,recipe,promptProfiles}`; 5 protected sources; `diagnosis-rules.options.mode` (`mvu\|rules\|all`); one-way `1 → 2` migration fills missing mode (`mvu`) without clobbering edits |
+| `oracle-correction-settings` | 1 | 2 MiB | `{settingsVersion:4,connectionId,selectionContextChars,includeFullTargetForSelection,quickCommands,recipes:{full,selection},promptProfiles}` (`selectionContextChars` 0–4000, `quickCommands ≤50`, `promptProfiles ≤100`) |
 | `oracle-lorebook-settings` | 1 | 2 MiB | `{settingsVersion:4\|5,connectionId,tokenBudget,recipe,promptProfiles,quickCommands?}` (`≤100` profiles, `quickCommands ≤50`, `tokenBudget` 0–1000000, `manager-history.options.depth` -1..500) |
 | `oracle-evolution-settings` | 1 | 2 MiB | 10-key `settingsVersion: 2` (`connectionId`, `customTemplates ≤30` rejecting `char/place/item`, 9-node main recipe incl. `linked-assets`, `promptProfiles ≤100`, `quickCommands ≤50`, `wandPromptLocked`, `wandRecipe` ≤32 text nodes, `assetHeadersLocked`, `assetHeaders ≤32`) |
 | `preset-workspace` | 1 | 1 MiB | `workspaceVersion: 1`, `favoriteCategories ≤200`, `favoriteSummaries ≤2000`, `switchPlanGroups ≤200`, `switchPlanSummaries ≤1000`, `workflow: {setups ≤1000, bindings ≤1000}` (strict `setupId` ref integrity; rejects `in_use` target preset names) |
@@ -70,22 +70,22 @@ Independent of `account.documents` and `business.collections`. Production consum
 | `outfit-chat-wear` | 1 | no | 256 KiB / 10,000 / 64 MiB | `{schemaVersion:1,identity:{kind,owner,chat},paused,entries,updatedAt}` (`entries ≤200`, `outfitComponents ≤200`, lists `≤500`; `lifecycle: persistent\|once\|paused`, `onceToken`/`consumedOnceToken`, `sceneOutfitIds`, disjoint `extraItemIds`/`removedItemIds`) |
 | `oracle-advisor-thread-index` | 1 | no | 2 MiB / 4,000 / 128 MiB | `{identity,threads}` (`≤50` threads/chat) |
 | `oracle-advisor-threads` | 1 | yes | 2 MiB / 10,000 / 128 MiB | `{identity,thread}` (messages with content/prompt/failed/meta) |
-| `oracle-advisor-workspace` | 1 | yes | 2 MiB / 4,000 / 128 MiB | `{identity,threadId,draft,loreSelection}` (`draft ≤1,000,000` chars, `≤128` books / `≤8192` UIDs) |
+| `oracle-advisor-workspace` | 1 | yes | 2 MiB / 10,000 / 128 MiB | `{identity,threadId,draft,loreSelection}` (`draft ≤1,000,000` chars, `≤128` books / `≤8192` UIDs) |
 | `oracle-advisor-story` | 2 | no | 2 MiB / 4,000 / 128 MiB | `{identity,guidance,arc?}` (dual-mode single/multi-beat guidance, `paused`; optional legacy `arc` is validated only so stored payloads stay readable and cannot be active together with guidance; on-demand `v1 → v2` migration) |
 | `oracle-diagnosis-thread-index` | 1 | no | 64 KiB / 4,000 / 32 MiB | `{identity,threads}` (`≤50` threads/chat) |
-| `oracle-diagnosis-threads` | 1 | no | 2 MiB / 10,000 / 160 MiB | `{identity,thread}` (`≤80` messages, `content ≤200,000`, `diagnosis.applyState`: `ready\|pending\|applied\|nochange\|undone`) |
+| `oracle-diagnosis-threads` | 1 | yes | 2 MiB / 10,000 / 160 MiB | `{identity,thread}` (`≤80` messages, `content ≤200,000`, `diagnosis.applyState`: `ready\|pending\|applied\|nochange\|undone`) |
 | `oracle-diagnosis-lore-selection` | 1 | no | 256 KiB / 4,000 / 32 MiB | `{identity,selection}` (`targetBook ≤512`, `≤128` books, `≤4096`/book, `≤8192` total) |
-| `oracle-correction-workspace` | 1 | no | 256 KiB / 4,000 / 32 MiB | `{identity,workspace}` |
-| `oracle-correction-candidate-index` | 1 | no | 128 KiB / 4,000 / 32 MiB | `{identity,candidates}` (`≤30` candidates/chat) |
-| `oracle-correction-candidates` | 1 | yes | 1 MiB / 10,000 (+20k tombstones) / 256 MiB | `{identity,candidate}` (`targetLock v3`, `notes`, `manualEdited`; delete rejects `CORRECTION_CANDIDATE_IN_USE` 409 if claimed/unresolved) |
+| `oracle-correction-workspace` | 1 | no | 64 KiB / 4,000 / 64 MiB | `{identity,mode,targetMessageId,selection:{start,end},selectionTargetKey,instruction,activeCandidateId}` (`mode`: `full\|selection`, `instruction ≤20,000`) |
+| `oracle-correction-candidate-index` | 1 | no | 64 KiB / 4,000 / 64 MiB | `{identity,candidates}` (`≤30` candidates/chat) |
+| `oracle-correction-candidates` | 1 | yes | 1 MiB / 10,000 (+20,000 tombstones) / 256 MiB | `{identity,candidate}` (`targetLock` schema 2\|3, `notes?`, `manualEdited?`; delete rejects `CORRECTION_CANDIDATE_IN_USE` 409 if claimed/unresolved) |
 | `oracle-correction-applications` | 1 | no | 8 KiB / 20,000 / 32 MiB | State-transition invariants; `claimed`/`applying` verify active candidate body under `BEGIN IMMEDIATE` (`CORRECTION_CANDIDATE_UNAVAILABLE` 409) |
-| `oracle-lorebook-thread-index` | 1 | no | 64 KiB / 4,000 / 32 MiB | `{identity,threads}` (`≤50` threads/chat, `reviewBatchCount`) |
-| `oracle-lorebook-threads` | 1 | no | 2 MiB / 10,000 / 160 MiB | `{identity,thread}` (`≤100` messages, `stopped`/`unconfirmed`, `lorebookPreview`, `lorebookGeneration`) |
-| `oracle-lorebook-workspace` | 1 | no | 256 KiB / 10,000 / 64 MiB | `{identity,threadId,draft,workspace}` (device-only `activeEntry` excluded) |
-| `oracle-lorebook-batches` | 1 | no | 2 MiB / 16,000 / 192 MiB | `{identity,threadId,batch}` (`position/role/depth/logic`, 4-key `frozenBy` locks `items`) |
-| `oracle-lorebook-executions` | 1 | no | 256 KiB / 16,000 / 96 MiB | Batch execution ledger & step/undo order |
-| `oracle-lorebook-exec-steps` | 1 | no | 1 MiB / 32,000 / 192 MiB | Strict `S1`–`S12` transitions, orthogonal `execution/observation/resolution`, `lateCompletions ≤8` |
-| `oracle-lorebook-book-locks` | 1 | no | 128 KiB / 8,000 / 32 MiB | Canonical account-wide book locks `L1`–`L10` (`STALE_AFTER = 30000 ms`), rejects legacy chat locks (`LEGACY_LOCK_WRITE_FORBIDDEN`), migration lease `lorebook-lock-migration:v1` |
+| `oracle-lorebook-thread-index` | 1 | no | 64 KiB / 4,000 / 32 MiB | `{identity,threads}` (`≤50` threads/chat; `{id,title,autoTitle,createdAt,updatedAt,messageCount}`) |
+| `oracle-lorebook-threads` | 1 | yes | 2 MiB / 10,000 / 160 MiB | `{identity,thread}` (`≤80` messages, `content ≤400,000`, `stopped`/`unconfirmed`, `lorebookPreview`, `lorebookGeneration`) |
+| `oracle-lorebook-workspace` | 1 | yes | 256 KiB / 10,000 / 64 MiB | `{identity,threadId,workspace:{mode,selectedBooks,selectedEntries,wholeBooks,draft,reviewDrafts,updatedAt}}` (device-only `activeEntry` excluded) |
+| `oracle-lorebook-batches` | 1 | yes | 2 MiB / 20,000 / 256 MiB | `{identity,threadId,batch}` (`position/role/depth/logic`, 4-key `frozenBy` locks `items`) |
+| `oracle-lorebook-executions` | 1 | no | 64 KiB / 20,000 / 64 MiB | Batch execution ledger & step/undo order |
+| `oracle-lorebook-exec-steps` | 1 | no | 2 MiB / 40,000 / 256 MiB | Strict `S1`–`S12` transitions, orthogonal `execution/observation/resolution`, `lateCompletions ≤16` |
+| `oracle-lorebook-book-locks` | 1 | no | 128 KiB / 4,000 / 32 MiB | Canonical account-wide book locks `L1`–`L10` (`STALE_AFTER = 30000 ms`), rejects legacy chat locks (`LEGACY_LOCK_WRITE_FORBIDDEN`), migration lease `lorebook-lock-migration:v1` |
 | `oracle-evolution-thread-index` | 1 | yes | 64 KiB / 5,000 / 32 MiB | `{identity,threads}` (`≤50` threads/chat) |
 | `oracle-evolution-threads` | 1 | yes | 1 MiB / 20,000 / 128 MiB | `{identity,thread}` (`≤80` messages, `evolution.applyState`, `scopeSnapshot`, `appliedSummary`, `pendingConfirmation` ≤200 items) |
 | `oracle-evolution-workspace` | 1 | yes | 512 KiB / 5,000 / 64 MiB | `{identity,workspace}` (strict 7-key chat workspace; rejects device-local `unconfirmedCardWrite`) |
@@ -94,7 +94,7 @@ Independent of `account.documents` and `business.collections`. Production consum
 | `genesis-apps` | 1 | yes | 512 KiB / 500 / 64 MiB | `{app,quickCommands}`; v3 App with `null` or `cloud:<id>` connection, ≤50 commands |
 | `genesis-templates` | 1 | yes | 512 KiB / 500 / 64 MiB | `{id,app,quickCommands?,createdAt,updatedAt}`; independent App snapshot, null connection |
 | `genesis-favorites` | 1 | yes | 512 KiB / 2,000 / 128 MiB | Independent full text, note, presentation and provenance, including sources that have since been removed |
-| `genesis-thread-index` | 1 | no | 64 KiB response / 5,000 scopes | Derived exact read of `{scope,appId,threads,hasMore?}`; 50 newest active threads per scope |
+| `genesis-thread-index` | 1 | no | 64 KiB / 5,000 / 64 MiB | Derived exact read of `{scope,appId,threads,hasMore?}`; 50 newest active threads per scope (`exactReadOnlyConsumers`) |
 | `genesis-threads` | 1 | yes | 2 MiB / 15,000 / 256 MiB | `{scope,appId,thread}`; all message versions, active version IDs and server media references |
 
 ### Genesis account wire details
