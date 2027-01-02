@@ -1,6 +1,6 @@
 # Tavern Toolbox Server
 
-Current release baseline is **Server v0.20.0 / Protocol 1.0** (paired with Frontend **v0.66.x**; see [Release notes](#release-notes)).
+Current release baseline is **Server v0.20.1 / Protocol 1.0** (paired with Frontend **v0.66.x**; see [Release notes](#release-notes)).
 
 Start with [Server contribution rules](AGENTS.md). Architecture, host boundaries and scalability rules: [Engineering](docs/ENGINEERING.md). Public wire contracts: [Protocol](protocol/README.md). Domain & security guides: [Business](docs/BUSINESS-COLLECTION.md), [Media & Governance](docs/MEDIA-FOUNDATION.md), [Worldbook](docs/WORLDBOOK.md), [Video](docs/VIDEO.md), [Privacy & Security](docs/PRIVACY-AND-SECURITY.md).
 
@@ -8,16 +8,15 @@ All durable per-ST-user data lives under `<ST user root>/tavern-toolbox-server/`
 
 ## Release notes
 
-Server **v0.20.0**, paired with Frontend **v0.66.0** — Outfit Per-Chat Wear Storage Split (`outfit-chat-wear`), Cross-Device Host Bindings (`outfit-bindings`), Lightweight Collection Metadata (`meta`), Atomic Wear Cutover (`wearCutover` with `chatScopeRewrites`), and Composite `chat-v2` Asset Scopes. Protocol **1.0** and all underlying SQLite store versions remain unchanged.
+Server **v0.20.1**, paired with Frontend **v0.66.1** — Retired Dormant `oracle-advisor-arc-workspace` Record Consumer (`29` Registered Record Consumers) and Consolidated Protocol, Rollback & Domain Documentation. Protocol **1.0** and all underlying SQLite store versions remain unchanged.
 
-- **Outfit Per-Chat Wear Records & Host Bindings (`src/account-consumers.js`, `src/account-documents/outfit.js`)**:
-  - Registers `outfit-chat-wear` (`account.records`, schema 1, `256 KiB` / `10,000` records / `64 MiB`, non-deletable) storing per-chat wear state independently from the outfit library with triplet chat identity (`{kind, owner, chat}`), chat-level `paused`, per-person `lifecycle` (`persistent | once | paused`), `onceToken` / `consumedOnceToken`, `sceneOutfitIds`, and per-chat CAS isolation.
-  - Registers `outfit-bindings` (`account.documents`, schema 1, `64 KiB`, up to `500` explicit `character:*` / `persona:*` -> `personId` mappings) shared across devices with soft references.
-- **Business Collection `meta`, Atomic `wearCutover` & Composite `chat-v2` Scopes (`src/business/index.js`, `src/business/routes.js`, `src/business/store.js`, `src/business/outfit.js`)**:
-  - Adds lightweight `GET /v1/business/collections/:namespace/meta?schemaVersion=2` returning `{namespace, schemaVersion, revision, wearCutover, updatedAt}` so empty chats and pre-send freshness checks avoid downloading the full outfit library when unchanged.
-  - Adds `POST /v1/business/collections/:namespace/wear-cutover` atomically activating `wearCutover` under `expectedRevision` CAS, clearing legacy `wearStates`, rejecting subsequent legacy wear writes (`BUSINESS_WEAR_MIGRATED` / `BUSINESS_WEAR_LEGACY_PRESENT`), and supporting optional atomic `chatScopeRewrites` to upgrade legacy chat-scoped assets to composite `chat-v2` scopes (preventing same-`chatId` leakage across different character cards).
-- **Upgrade, rollback & compatibility**: back up `<ST user root>/tavern-toolbox-server/` with SillyTavern stopped, upgrade **Server → Frontend**, and refresh all clients. Older frontends continue reading `outfit` schema 2 until an account explicitly runs the one-way `wearCutover` migration; once cut over, legacy clients attempting to write `wearStates` fail closed (`BUSINESS_WEAR_MIGRATED`). Rolling back across an already-executed cutover requires restoring the matching stopped pre-upgrade backup.
-- **Verification scope**: covered by full Server unit/SQLite/HTTP suites, syntax check, all-ref privacy audit, and cross-repo paired HTTP + SQLite Outfit migration/concurrency/backup suites. Real NAS + mobile multi-device deployment remains a real-device check.
+- **Retired Dormant `oracle-advisor-arc-workspace` Consumer (`src/account-documents/oracle-advisor.js`)**:
+  - Unregisters the dormant `oracle-advisor-arc-workspace` consumer from `account.records` (`29` registered record consumers, down from `30`; frontend stopped calling this consumer in `v0.58.0`).
+  - Existing SQLite rows for `oracle-advisor-arc-workspace` remain untouched on disk (never auto-deleted), do not count against active consumers' quotas or pagination, and answer `404 RECORD_CONSUMER_NOT_REGISTERED` (rolling back to `<= v0.20.0` restores read access). Optional legacy `arc` fields inside `oracle-advisor-settings` and `oracle-advisor-story` payloads remain accepted for stored-payload compatibility.
+- **Protocol, Rollback & Domain Guide Consolidation (`README.md`, `protocol/README.md`, `docs/*.md`)**:
+  - Completes public wire contracts in `protocol/README.md` (`localization.characters` 7 routes, `business.collections` and `media.assets` base routes, legacy/operator route markers, and `Compatibility notes`), centralizes the `Storage schema & rollback table` and full administrator config reference in `README.md`, documents host `requestProxy` coexistence invariants and `29/32` record-consumer capacity in `docs/ENGINEERING.md`, and removes historical stage logs across domain guides.
+- **Upgrade, rollback & compatibility**: back up `<ST user root>/tavern-toolbox-server/` with SillyTavern stopped, upgrade **Server → Frontend** (`npm ci --omit=dev --ignore-scripts`), and refresh open clients. No SQLite migration runs in `v0.20.1`; see [Storage schema & rollback table](#storage-schema--rollback-table) for earlier one-way boundaries (such as `v0.20.0` Outfit `wearCutover`).
+- **Verification scope**: covered by full Server unit/SQLite/HTTP suites (including residual retired-consumer row isolation), syntax check, all-ref privacy audit, and paired frontend HTTP/SQLite contract suites.
 
 ## Capabilities & storage overview
 
