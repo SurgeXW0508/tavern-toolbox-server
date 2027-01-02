@@ -34,7 +34,7 @@ Errors: `INVALID_REQUEST` (400), `CSRF_REJECTED` (403), `DOCUMENT_NOT_REGISTERED
 | `outfit-bindings` | 1 | 64 KiB | `{schemaVersion:1,bindings,updatedAt}` (`≤500` explicit `character:*`/`persona:*` -> `personId` mappings; soft references shared across devices) |
 | `worldbook-discovery-settings` | 1 | 256 KiB | 12 long-term fields (`promptId`, `connectionId`, `count`/`historyDepth` 1–100, `contextBudget` 4096–1048576, `extractRules`/`excludeRules` `≤40` `{start,end}` `≤200` chars, toggles, `worldbookMode`, `worldbookSelections` `≤128` books / `≤512` per book / `≤4096` total) |
 | `worldbook-discovery-prompts` | 1 | 2 MiB | `{schemes}` (`≤128` custom schemes, `schemaVersion: 2`, `factory: false`, `≤512 KiB`/scheme, rejects `balanced`; `≤107` ordered blocks incl. 7 required system blocks; content `≤30000` UTF-16 units) |
-| `oracle-advisor-settings` | 1 | 2 MiB | `{advisor,arc,guidanceDepth}` (`settingsVersion` 4/3/6, `quickCommands ≤50`, `cloud:<id>` or empty connection ref, `≤100` custom profiles/domain, `≤128` recipe nodes, text node `≤60000` chars, `guidanceDepth` 0–10000; `reconcileCommit` preserves `v5+` fields) |
+| `oracle-advisor-settings` | 1 | 2 MiB | `{advisor,guidanceDepth,guidanceShouldScan?,arc?}` (`settingsVersion` 4/5/6, `quickCommands ≤50`, `cloud:<id>` or empty connection ref, `≤100` custom profiles/domain, `≤128` recipe nodes, text node `≤60000` chars, `guidanceDepth` 0–10000; optional legacy `arc` (settingsVersion 3) is validated only for stored-payload compatibility; `reconcileCommit` preserves `v5+` fields) |
 | `oracle-voice-personas` | 1 | 2 MiB | `{personas:[{id,label,description,voice,example,custom:true}]}` (`≤50` custom personas; 60/240/8000/8000 chars; builtin IDs rejected) |
 | `oracle-diagnosis-settings` | 2 | 2 MiB | `{settingsVersion:4,connectionId,recipe,promptProfiles}`; 5 protected sources; `diagnosis-rules.options.mode` (`mvu\|rules\|rules-only\|all`); one-way `1 → 2` migration fills missing mode without clobbering edits |
 | `oracle-correction-settings` | 1 | 2 MiB | `{settingsVersion:4,connectionId,fullRecipe,selectionRecipe,selectionContextBefore,selectionContextAfter,promptProfiles}` (`≤100` profiles, selection context 0–20) |
@@ -63,7 +63,7 @@ Independent of `account.documents` and `business.collections`. Production consum
 - **Errors**: `INVALID_REQUEST`/`RECORD_ID_INVALID`/`RECORD_CURSOR_INVALID` (400), `CSRF_REJECTED` (403), `RECORD_CONSUMER_NOT_REGISTERED`/`RECORD_NOT_FOUND` (404), `REVISION_CONFLICT`/`RECORD_DELETED`/`RECORD_COLLECTION_FULL`/`RECORD_SCHEMA_INCOMPATIBLE`/`CONTEXT_CHANGED`/`PROTOCOL_INCOMPATIBLE` (409), `RECORD_TOO_LARGE` (413), `RECORD_INVALID` (422), `RECORD_STORE_BUSY`/unavailable/corrupt (503).
 - **Oracle chat identities**: `{kind:'character'|'group',owner:string,chat:string}` (nonempty `≤512` chars); frontend derives SHA-256 record IDs. Oracle connection refs are empty or `cloud:[A-Za-z0-9_-]{1,96}`.
 
-### Registered Account Record Consumers (30)
+### Registered Account Record Consumers (29)
 
 | Consumer ID | Schema | Deletable | Per-record / count / total storage budgets | Payload & domain invariants |
 | --- | ---: | --- | --- | --- |
@@ -71,8 +71,7 @@ Independent of `account.documents` and `business.collections`. Production consum
 | `oracle-advisor-thread-index` | 1 | no | 2 MiB / 4,000 / 128 MiB | `{identity,threads}` (`≤50` threads/chat) |
 | `oracle-advisor-threads` | 1 | yes | 2 MiB / 10,000 / 128 MiB | `{identity,thread}` (messages with content/prompt/failed/meta) |
 | `oracle-advisor-workspace` | 1 | yes | 2 MiB / 4,000 / 128 MiB | `{identity,threadId,draft,loreSelection}` (`draft ≤1,000,000` chars, `≤128` books / `≤8192` UIDs) |
-| `oracle-advisor-story` | 2 | no | 2 MiB / 4,000 / 128 MiB | `{identity,guidance,arc}` (dual-mode single/multi-beat guidance, `paused`, mutually exclusive active guidance/arc; on-demand `v1 → v2` migration) |
-| `oracle-advisor-arc-workspace` | 1 | no | 2 MiB / 4,000 / 128 MiB | `{identity,draft,draftDirty}` |
+| `oracle-advisor-story` | 2 | no | 2 MiB / 4,000 / 128 MiB | `{identity,guidance,arc?}` (dual-mode single/multi-beat guidance, `paused`; optional legacy `arc` is validated only so stored payloads stay readable and cannot be active together with guidance; on-demand `v1 → v2` migration) |
 | `oracle-diagnosis-thread-index` | 1 | no | 64 KiB / 4,000 / 32 MiB | `{identity,threads}` (`≤50` threads/chat) |
 | `oracle-diagnosis-threads` | 1 | no | 2 MiB / 10,000 / 160 MiB | `{identity,thread}` (`≤80` messages, `content ≤200,000`, `diagnosis.applyState`: `ready\|pending\|applied\|nochange\|undone`) |
 | `oracle-diagnosis-lore-selection` | 1 | no | 256 KiB / 4,000 / 32 MiB | `{identity,selection}` (`targetBook ≤512`, `≤128` books, `≤4096`/book, `≤8192` total) |

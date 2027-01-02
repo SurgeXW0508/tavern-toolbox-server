@@ -98,7 +98,7 @@ test('Genesis negotiates 8 consumers and preserves legacy HTTP, payloads and per
     const env = await fixture(t);
     const consumers = id => env.alice.capabilities.find(cap => cap.id === id).constraints.consumers;
     assert.equal(consumers('account.documents').length, 15);
-    assert.equal(consumers('account.records').length, 30);
+    assert.equal(consumers('account.records').length, 29);
     const records = env.alice.capabilities.find(cap => cap.id === 'account.records');
     assert.deepEqual(records.constraints.exactReadOnlyConsumers, ['genesis-thread-index']);
     const media = env.alice.capabilities.find(cap => cap.id === 'media.assets');

@@ -6,6 +6,11 @@ import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import { createAccountDocuments } from '../src/account-documents/store.js';
 import { createAccountRecords } from '../src/account-records/store.js';
+import { createCore } from '../src/core.js';
+import { recordConsumers } from '../src/account-consumers.js';
+import { removeAfterTests } from './fixtures/storage.js';
+import express from 'express';
+import { once } from 'node:events';
 import {
   advisorRecordConsumers,
   reconcileAdvisorSettingsCommit,
@@ -68,8 +73,9 @@ test('record validators reject malformed identities, unknown fields, truncated m
   validateAdvisorRecord('oracle-advisor-story',{identity,guidance:{active:null,lastEnded:null},arc:legacyArcRecord(legacyActiveArc())});
   assert.throws(()=>validateAdvisorRecord('oracle-advisor-story',{identity,guidance:{active:guidanceItem(),lastEnded:null},arc:legacyArcRecord(legacyActiveArc())}),{code:'DOCUMENT_INVALID'});
   assert.throws(()=>validateAdvisorRecord('oracle-advisor-story',{identity,guidance:{active:null,lastEnded:null},arc:null}),{code:'DOCUMENT_INVALID'});
-  // Dormant arc workspace consumer remains readable/valid for legacy records.
-  validateAdvisorRecord('oracle-advisor-arc-workspace',{identity,draft:legacyArcRecord().draft,draftDirty:false});
+  // The retired arc workspace consumer is no longer validated or registered.
+  assert.throws(()=>validateAdvisorRecord('oracle-advisor-arc-workspace',{identity,draft:legacyArcRecord().draft,draftDirty:false}),{code:'DOCUMENT_INVALID'});
+  assert.equal(advisorRecordConsumers.some(c=>c.id==='oracle-advisor-arc-workspace'),false);
 });
 test('Advisor production consumers use independent Document and Record CAS without exposing other Oracle apps',async t=>{
   const root=await mkdtemp(path.join(tmpdir(),'ttb-advisor-server-'));t.after(()=>rm(root,{recursive:true,force:true}));
@@ -413,3 +419,65 @@ test('[S3-R2-Server-2] oracle-advisor-story upgrades to schemaVersion 2 with 1->
   assert.throws(()=>records.commit(alice,'oracle-advisor-story','chat-stage2',{schemaVersion:1,expectedRevision:2,payload:stage2Payload}),{code:'RECORD_SCHEMA_INCOMPATIBLE'});
 });
 
+
+test('retired oracle-advisor-arc-workspace rows stay on disk, answer 404 and do not affect other consumers',async t=>{
+  assert.equal(recordConsumers.length,29);
+  assert.equal(recordConsumers.some(c=>c.id==='oracle-advisor-arc-workspace'),false);
+  const origin='https://example.invalid';
+  const root=await mkdtemp(path.join(tmpdir(),'ttb-advisor-arc-retired-'));
+  const core=await createCore({
+    policyOptions:{configPath:'/fixture/config',read:async()=>JSON.stringify({schemaVersion:1,core:{allowedOrigins:[origin]}})},
+    logger:{info(){},error(){}},
+  });
+  const host=express();
+  host.use(express.json({limit:'3mb'}));
+  host.use((req,_res,next)=>{req.user={profile:{handle:'alice',enabled:true},directories:{root:path.join(root,'alice')}};req.session={csrfToken:'fixture-csrf-token'};next();});
+  const router=express.Router();core.attach(router);host.use(router);
+  const server=host.listen(0,'127.0.0.1');await once(server,'listening');
+  t.after(async()=>{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));await core.shutdown();removeAfterTests(root);});
+  const url='http://127.0.0.1:'+server.address().port;
+  const statusOf=async()=>(await (await fetch(url+'/v1/status',{headers:{'X-TTB-Protocol':'1.0'}})).json()).data;
+  const status=await statusOf();
+  const headers={'X-TTB-Protocol':'1.0','X-TTB-Context':status.contextId,Origin:origin,'X-CSRF-Token':'fixture-csrf-token','Content-Type':'application/json'};
+  const call=async(route,body)=>{
+    const res=await fetch(url+route,body===undefined?{headers}:{method:'POST',headers,body:JSON.stringify(body)});
+    return {status:res.status,body:await res.json()};
+  };
+  const story=chat=>({identity:{...identity,chat},guidance:{active:null,lastEnded:null}});
+  const storyRoute=id=>'/v1/account/records/oracle-advisor-story/'+id;
+  assert.equal((await call(storyRoute('chat-a')+'/commit',{schemaVersion:2,expectedRevision:0,payload:story('chat-a')})).status,200);
+
+  // Seed residual rows exactly as v0.20.0 stored them, with the collection at its former count/byte cap.
+  const file=path.join(root,'alice/tavern-toolbox-server/account-records-v1/records.sqlite');
+  const db=new DatabaseSync(file);
+  const legacy=JSON.stringify({identity,draft:legacyArcRecord().draft,draftDirty:true});
+  const insert=db.prepare('INSERT INTO records(consumer,record_id,schema_version,revision,deleted,created_at,updated_at,payload,storage_bytes) VALUES(?,?,1,3,0,1000,2000,?,?)');
+  for(const id of ['arc-a','arc-b'])insert.run('oracle-advisor-arc-workspace',id,legacy,256+id.length+Buffer.byteLength(legacy));
+  db.prepare('INSERT INTO collections(consumer,records,tombstones,bytes) VALUES(?,?,0,?)').run('oracle-advisor-arc-workspace',4000,128*1024*1024);
+  db.close();
+
+  const after=await statusOf();
+  const recordsCap=after.capabilities.find(c=>c.id==='account.records');
+  assert.equal(recordsCap.constraints.consumers.length,29);
+  assert.equal(recordsCap.constraints.consumers.some(c=>c.id==='oracle-advisor-arc-workspace'),false);
+  const arcRoute='/v1/account/records/oracle-advisor-arc-workspace';
+  for(const [route,body] of [[arcRoute],[arcRoute+'/arc-a?schemaVersion=1'],[arcRoute+'/arc-a/commit',{schemaVersion:1,expectedRevision:3,payload:JSON.parse(legacy)}],
+    [arcRoute+'/arc-a/delete',{schemaVersion:1,expectedRevision:3}]]){
+    const res=await call(route,body);
+    assert.equal(res.status,404,route);
+    assert.equal(res.body.error.code,'RECORD_CONSUMER_NOT_REGISTERED');
+  }
+
+  // Other consumers keep their own counters and pagination.
+  assert.equal((await call(storyRoute('chat-b')+'/commit',{schemaVersion:2,expectedRevision:0,payload:story('chat-b')})).status,200);
+  assert.equal((await call(storyRoute('chat-a')+'?schemaVersion=2')).body.data.revision,1);
+  const listed=await call('/v1/account/records/oracle-advisor-story');
+  assert.deepEqual(listed.body.data.records.map(r=>r.recordId).sort(),['chat-a','chat-b']);
+
+  const check=new DatabaseSync(file,{readOnly:true});
+  try{
+    assert.equal(check.prepare("SELECT count(*) AS n FROM records WHERE consumer='oracle-advisor-arc-workspace' AND deleted=0").get().n,2);
+    assert.deepEqual({...check.prepare("SELECT records,bytes FROM collections WHERE consumer='oracle-advisor-arc-workspace'").get()},{records:4000,bytes:128*1024*1024});
+    assert.equal(check.prepare("SELECT records FROM collections WHERE consumer='oracle-advisor-story'").get().records,2);
+  }finally{check.close();}
+});

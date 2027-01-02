@@ -15,11 +15,7 @@ function keysWithOptional(v, requiredNames, optionalNames = '') {
     if (actual.some(k => !allowed.has(k)) || required.some(k => !Object.hasOwn(v, k))) bad();
 }
 
-export function validateAdvisorRecipe(v, arc = false) {
-    if (arc) {
-        // LEGACY_ARC_COMPAT
-        return validateLegacyArcRecipe(v);
-    }
+export function validateAdvisorRecipe(v) {
     const sources = ['persona', 'character-card', 'world-info', 'stat-data', 'story-summary', 'main-chat',
         'active-guidance', 'advisor-history', 'story-plan-protocol', 'current-input'];
     const protectedSources = ['story-plan-protocol', 'current-input'];
@@ -69,7 +65,7 @@ export function validateAdvisorSettings(p) {
     validateAdvisorSettingsBody(p.advisor);
     int(p.guidanceDepth, 0, 10000);
     if (Object.hasOwn(p, 'guidanceShouldScan')) bool(p.guidanceShouldScan);
-    // LEGACY_ARC_COMPAT
+    // LEGACY_ARC_COMPAT: legacy-payload compatibility only (stored documents / older clients still carrying `arc`).
     if (Object.hasOwn(p, 'arc')) validateLegacyArcSettings(p.arc);
     return p;
 }
@@ -224,7 +220,7 @@ function validateAdvisorStoryRecord(p, options = {}) {
     keys(p.guidance, 'active,lastEnded');
     nullable(p.guidance.active, v => guidance(v, false, options));
     nullable(p.guidance.lastEnded, v => guidance(v, true, options));
-    // LEGACY_ARC_COMPAT
+    // LEGACY_ARC_COMPAT: legacy-payload compatibility only (stored story records still carrying `arc`).
     if (Object.hasOwn(p, 'arc')) {
         validateLegacyArcRecord(p.arc);
         if (p.guidance.active && p.arc.active) bad();
@@ -298,11 +294,6 @@ export function validateAdvisorRecord(consumer, p) {
         if (count > 8192) bad();
     } else if (consumer === 'oracle-advisor-story') {
         validateAdvisorStoryRecord(p, { requireV2ActiveFields: true });
-    } else if (consumer === 'oracle-advisor-arc-workspace') {
-        // LEGACY_ARC_COMPAT: dormant read-only consumer for existing SQLite records
-        keys(p, 'identity,draft,draftDirty');
-        validateAdvisorIdentity(p.identity);
-        validateLegacyArcWorkspace(p);
     } else {
         bad();
     }
@@ -316,8 +307,8 @@ export const advisorRecordConsumers = Object.freeze([
     'oracle-advisor-threads',
     'oracle-advisor-workspace',
     'oracle-advisor-story',
-    // LEGACY_ARC_COMPAT: retained dormant so existing SQLite records stay readable/valid
-    'oracle-advisor-arc-workspace',
+    // The former `oracle-advisor-arc-workspace` consumer is retired. Stored rows are left in place
+    // (never auto-deleted) and answer RECORD_CONSUMER_NOT_REGISTERED; rolling back restores access.
 ].map(id => {
     const base = {
         id,
@@ -341,7 +332,9 @@ export const advisorRecordConsumers = Object.freeze([
     return Object.freeze(base);
 }));
 
-// LEGACY_ARC_COMPAT: isolated validators retained only for reading/accepting pre-Stage-2 records.
+// LEGACY_ARC_COMPAT: isolated validators for the optional legacy `arc` field inside
+// oracle-advisor-settings and oracle-advisor-story payloads. They exist only so stored or
+// older-client payloads keep validating. Do not extend them; remove only with a consumer schema migration.
 function validateLegacyArcRecipe(v) {
     const sources = ['persona', 'character-card', 'world-info', 'stat-data', 'story-summary', 'main-chat', 'arc-beat-protocol', 'compile-task'];
     const protectedSources = ['arc-beat-protocol', 'compile-task'];
@@ -456,10 +449,5 @@ function validateLegacyArcRecord(v) {
         one(e.outcome, ['completed', 'exited', 'replaced']);
         int(e.endedAt);
     });
-}
-
-function validateLegacyArcWorkspace(p) {
-    validateLegacyArcDraft(p.draft);
-    bool(p.draftDirty);
 }
 
